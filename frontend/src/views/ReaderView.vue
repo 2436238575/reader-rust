@@ -126,6 +126,7 @@
       @provider-change="changeSpeechProvider"
       @prev-chapter="prevChapter"
       @next-chapter="nextChapter"
+      @advance="nextChapter"
       @rate-change="store.setSpeechRate"
       @playback-change="onMultiPlaybackChange"
     />

@@ -22,6 +22,7 @@ const emit = defineEmits<{
   providerChange: [provider: SpeechProvider]
   prevChapter: []
   nextChapter: []
+  advance: []
   rateChange: [rate: number]
   playbackChange: [playing: boolean, paused: boolean]
 }>()
@@ -46,6 +47,8 @@ const tts = useMultiSpeakerTts({
   chapterIndex: toRef(props, 'chapterIndex'),
   enabled,
   playbackRate: toRef(props, 'rate'),
+  hasNext: toRef(props, 'hasNext'),
+  onAdvanceChapter: () => emit('advance'),
 })
 
 watch(
@@ -92,6 +95,20 @@ function createCast() {
     refresh: castRefresh.value,
   })
 }
+
+function onContinuousToggle(event: Event) {
+  tts.setContinuous((event.target as HTMLInputElement).checked)
+}
+
+const prefetchLine = computed(() => {
+  if (tts.prefetchIndex.value != null) {
+    return `正在预生成第 ${tts.prefetchIndex.value + 1} 章音频…`
+  }
+  if (tts.upcomingReadyIndex.value != null && tts.continuous.value) {
+    return '下一章音频已就绪'
+  }
+  return ''
+})
 
 defineExpose({
   togglePlayback: tts.togglePlayback,
@@ -173,6 +190,15 @@ defineExpose({
             下一章
           </button>
         </div>
+
+        <label class="continuous-toggle">
+          <input type="checkbox" :checked="tts.continuous.value" @change="onContinuousToggle" />
+          <span class="toggle-main">
+            <strong>连续播放</strong>
+            <small>播完自动切下一章，并预生成后两章音频</small>
+          </span>
+        </label>
+        <p v-if="prefetchLine" class="prefetch-line" role="status">{{ prefetchLine }}</p>
 
         <div v-if="tts.chapterLoading.value" class="empty-state">正在读取章节音频…</div>
         <template v-else>
@@ -444,6 +470,41 @@ defineExpose({
 .chapter-nav button:disabled {
   opacity: 0.35;
   cursor: default;
+}
+
+.continuous-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  cursor: pointer;
+}
+
+.continuous-toggle input {
+  flex-shrink: 0;
+  accent-color: var(--color-primary);
+  width: 16px;
+  height: 16px;
+}
+
+.toggle-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.toggle-main small {
+  font-size: var(--text-xs);
+  opacity: 0.6;
+}
+
+.prefetch-line {
+  margin: -4px 0 0;
+  font-size: var(--text-xs);
+  opacity: 0.6;
 }
 
 .empty-state {

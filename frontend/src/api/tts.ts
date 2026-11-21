@@ -8,9 +8,12 @@ export type TtsCharacter = components['schemas']['TtsCharacter']
 export type TtsChapter = components['schemas']['TtsChapterManifest']
 export type TtsCastOptions = components['schemas']['TtsCastRequest']
 
-function isNotFound(error: unknown) {
+/** TTS 资源本体不存在（未生成）→ 调用方按 null 处理；书不存在等其他 404 照常抛出。 */
+function isTtsMissing(error: unknown) {
   const problem = error as { status?: number; code?: string } | null
-  return problem?.status === 404 && problem.code === 'TTS_NOT_FOUND'
+  return (
+    problem?.status === 404 && (problem.code === 'NOT_FOUND' || problem.code === 'TTS_NOT_FOUND')
+  )
 }
 
 function idempotencyKey(kind: 'cast' | 'chapter') {
@@ -24,7 +27,7 @@ export function getTtsCast(bookId: string): Promise<TtsCast | null> {
     .get<TtsCast>(`/books/${bookId}/tts/cast`, { baseURL: API_V1_BASE })
     .then((response) => response.data)
     .catch((error: unknown) => {
-      if (isNotFound(error)) return null
+      if (isTtsMissing(error)) return null
       throw error
     })
 }
@@ -43,7 +46,7 @@ export function getTtsChapter(bookId: string, chapterIndex: number): Promise<Tts
     .get<TtsChapter>(`/books/${bookId}/tts/chapters/${chapterIndex}`, { baseURL: API_V1_BASE })
     .then((response) => response.data)
     .catch((error: unknown) => {
-      if (isNotFound(error)) return null
+      if (isTtsMissing(error)) return null
       throw error
     })
 }

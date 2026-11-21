@@ -26,9 +26,13 @@ describe('multi-speaker TTS API', () => {
       baseURL: API_V1_BASE,
     })
 
-    getMock.mockRejectedValue({ status: 404, code: 'TTS_NOT_FOUND' })
+    // 后端未生成的 404 code 是 NOT_FOUND（problem 通用码），同样收敛为 null；
+    // 书不存在（BOOK_NOT_FOUND）等其余 404 照常抛出
+    getMock.mockRejectedValue({ status: 404, code: 'NOT_FOUND' })
     await expect(getTtsCast('book_1')).resolves.toBeNull()
     await expect(getTtsChapter('book_1', 3)).resolves.toBeNull()
+    getMock.mockRejectedValue({ status: 404, code: 'BOOK_NOT_FOUND' })
+    await expect(getTtsCast('book_1')).rejects.toMatchObject({ status: 404 })
   })
 
   it('生成请求携带参数与幂等键', async () => {

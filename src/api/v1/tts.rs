@@ -7,14 +7,16 @@ use crate::{
     service::task_service::TaskView,
 };
 use axum::{
-    extract::{Path, State},
-    http::{header, HeaderMap, StatusCode},
+    extract::{Path, Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use serde_json::Value;
+use tower::Service;
+use tower_http::services::ServeFile;
 use utoipa::ToSchema;
 
 pub fn router() -> Router<AppState> {
@@ -257,19 +259,23 @@ async fn get_audio(
     State(state): State<AppState>,
     V1User(user): V1User,
     Path((book_id, chapter_index)): Path<(String, usize)>,
+    request: Request,
 ) -> Result<Response, Problem> {
-    let (path, length) = state
+    let (path, _) = state
         .tts_service
         .audio_file(&user.ns, &book_id, chapter_index)
         .await?;
-    let file = tokio::fs::File::open(path)
+    // ServeFile 内建 Range/条件请求：整章 WAV 数十 MB，浏览器 seek 时
+    // 只取对应分片而不是整文件重拉
+    let mut serve = ServeFile::new(path);
+    let mut response = serve
+        .call(request)
         .await
-        .map_err(|_| Problem::new(ErrorCode::NotFound).detail("音频不存在"))?;
-    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file));
-    Ok(Response::builder()
-        .header(header::CONTENT_TYPE, "audio/wav")
-        .header(header::CONTENT_LENGTH, length)
-        .header(header::CACHE_CONTROL, "private, no-cache")
-        .body(body)
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
+        .map_err(|_| Problem::new(ErrorCode::Internal).detail("音频响应失败"))?
+        .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    Ok(response)
 }
