@@ -1,12 +1,9 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { shallowRef, watch } from 'vue'
 import type { TtsCharacter } from '../../api/tts'
 
 const props = defineProps<{ characters: TtsCharacter[] }>()
 const selectedId = shallowRef<string | null>(null)
-const selected = computed(
-  () => props.characters.find((item) => item.id === selectedId.value) ?? null
-)
 
 watch(
   () => props.characters,
@@ -29,50 +26,50 @@ function confidenceLabel(value: string) {
   <div class="character-list">
     <div v-if="!characters.length" class="character-empty">角色表暂无角色</div>
     <template v-else>
-      <button
-        v-for="character in characters"
-        :key="character.id"
-        class="character-card"
-        :class="{ selected: selectedId === character.id }"
-        @click="selectedId = selectedId === character.id ? null : character.id"
-      >
-        <span class="character-main">
-          <strong>{{ character.name }}</strong>
-          <span>{{ character.gender }} · {{ character.age }} · {{ character.turns }} 段台词</span>
-        </span>
-        <span class="character-expand">{{ selectedId === character.id ? '收起' : '详情' }}</span>
-      </button>
-    </template>
-
-    <section v-if="selected" class="character-detail" aria-live="polite">
-      <div class="detail-heading">
-        <strong>{{ selected.name }}</strong>
-        <span>{{ confidenceLabel(selected.evidenceConfidence) }}</span>
-      </div>
-      <p v-if="selected.aliases?.length" class="detail-line">
-        别名：{{ selected.aliases.join('、') }}
-      </p>
-      <p v-if="selected.personality" class="detail-line">性格：{{ selected.personality }}</p>
-      <div class="detail-block">
-        <span>基准音色</span>
-        <p>{{ selected.voiceDescription }}</p>
-      </div>
-      <div v-if="selected.performanceHints?.length" class="detail-block">
-        <span>稳定表演提示</span>
-        <ul>
-          <li v-for="hint in selected.performanceHints || []" :key="hint">{{ hint }}</li>
-        </ul>
-      </div>
-      <div v-if="selected.sources?.length" class="detail-block">
-        <span>正文证据</span>
-        <blockquote
-          v-for="source in selected.sources || []"
-          :key="`${source.index}-${source.quote}`"
+      <template v-for="character in characters" :key="character.id">
+        <button
+          class="character-card"
+          :class="{ selected: selectedId === character.id }"
+          @click="selectedId = selectedId === character.id ? null : character.id"
         >
-          第 {{ source.index }} 章：{{ source.quote }}
-        </blockquote>
-      </div>
-    </section>
+          <span class="character-main">
+            <strong>{{ character.name }}</strong>
+            <span>{{ character.gender }} · {{ character.age }} · {{ character.turns }} 段台词</span>
+          </span>
+          <span class="character-expand">{{ selectedId === character.id ? '收起' : '详情' }}</span>
+        </button>
+        <!-- 详情就地展开在该条目下方，而不是统一拼在列表末尾 -->
+        <section v-if="selectedId === character.id" class="character-detail" aria-live="polite">
+          <div class="detail-heading">
+            <strong>{{ character.name }}</strong>
+            <span>{{ confidenceLabel(character.evidenceConfidence) }}</span>
+          </div>
+          <p v-if="character.aliases?.length" class="detail-line">
+            别名：{{ character.aliases.join('、') }}
+          </p>
+          <p v-if="character.personality" class="detail-line">性格：{{ character.personality }}</p>
+          <div class="detail-block">
+            <span>基准音色</span>
+            <p>{{ character.voiceDescription }}</p>
+          </div>
+          <div v-if="character.performanceHints?.length" class="detail-block">
+            <span>稳定表演提示</span>
+            <ul>
+              <li v-for="hint in character.performanceHints || []" :key="hint">{{ hint }}</li>
+            </ul>
+          </div>
+          <div v-if="character.sources?.length" class="detail-block">
+            <span>正文证据</span>
+            <blockquote
+              v-for="source in character.sources || []"
+              :key="`${source.index}-${source.quote}`"
+            >
+              第 {{ source.index }} 章：{{ source.quote }}
+            </blockquote>
+          </div>
+        </section>
+      </template>
+    </template>
   </div>
 </template>
 

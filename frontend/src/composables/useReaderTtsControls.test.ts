@@ -34,7 +34,7 @@ function withSetup<T>(composable: () => T) {
 }
 
 describe('useReaderTtsControls', () => {
-  it('未朗读时 handleTTS 只开面板；朗读中等于暂停/继续切换', () => {
+  it('handleTTS 只开面板，朗读中也不切换播放', () => {
     const store = makeStore()
     const startSpeech = vi.fn()
     const { result } = withSetup(() =>
@@ -48,13 +48,13 @@ describe('useReaderTtsControls', () => {
     expect(result.showTTSPanel.value).toBe(true)
     expect(startSpeech).not.toHaveBeenCalled()
 
-    // 朗读中再点：暂停（pauseTTS 是 toggle）
+    // 播放切换由独立的播放/暂停按钮负责，听书按钮不再夹带
     store.isSpeaking = true
     result.handleTTS()
-    expect(store.pauseTTS).toHaveBeenCalledTimes(1)
+    expect(store.pauseTTS).not.toHaveBeenCalled()
   })
 
-  it('暂停态恢复优先：toggleSpeechFromPanel 走 pauseTTS 而不是从头重读', () => {
+  it('暂停态恢复优先：toggleSpeechPlayback 走 pauseTTS 而不是从头重读', () => {
     const store = makeStore({ isPaused: true })
     const startSpeech = vi.fn()
     const { result } = withSetup(() =>
@@ -64,9 +64,25 @@ describe('useReaderTtsControls', () => {
         restartSpeechFromCurrentParagraph: vi.fn(),
       })
     )
-    result.toggleSpeechFromPanel()
+    result.toggleSpeechPlayback()
     expect(store.pauseTTS).toHaveBeenCalledTimes(1)
     expect(startSpeech).not.toHaveBeenCalled()
+  })
+
+  it('toggleSpeechPlayback 不打开面板', () => {
+    const store = makeStore()
+    const startSpeech = vi.fn()
+    const { result } = withSetup(() =>
+      useReaderTtsControls(store as never, {
+        startSpeech,
+        cancelSpeechTransition: vi.fn(),
+        restartSpeechFromCurrentParagraph: vi.fn(),
+      })
+    )
+    result.toggleSpeechPlayback()
+    // 未朗读时直接开始朗读，且不夹带打开面板
+    expect(startSpeech).toHaveBeenCalledTimes(1)
+    expect(result.showTTSPanel.value).toBe(false)
   })
 
   it('语速调整钳在 0.5-3，朗读中就地重起', () => {

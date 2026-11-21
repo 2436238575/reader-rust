@@ -54,6 +54,7 @@
       @search="toggleSearch"
       @info="openInfo"
       @tts="handleTTS"
+      @toggle-play="toggleTtsPlayback"
       @prev="prevChapter"
       @next="nextChapter"
       @progress="openCachePanel"
@@ -65,6 +66,8 @@
     <ReaderMobileControls
       v-if="isMobile"
       :show="showControls || !!store.activePanel"
+      :is-speaking="ttsSpeaking"
+      :is-paused="ttsPaused"
       @goBack="goBack"
       @scrollTop="scrollToTop"
       @scrollBottom="scrollToBottom"
@@ -73,6 +76,7 @@
       @search="openSearch"
       @info="openInfo"
       @tts="handleTTS"
+      @toggle-play="toggleTtsPlayback"
       @progress="openCachePanel"
       @history="openVersionPanel"
     />
@@ -99,9 +103,8 @@
       :stop-after-minutes="store.speechConfig.stopAfterMinutes"
       :timer-text="speechTimerText"
       @close="closeTTSPanel"
-      @provider-change="changeSpeechProvider"
       @prev="speechPrev"
-      @toggle-play="toggleSpeechFromPanel"
+      @toggle-play="toggleSpeechPlayback"
       @stop="handleStopTTS"
       @next="speechNext"
       @voice-change="changeVoice"
@@ -123,7 +126,6 @@
       :has-next="store.hasNext"
       :rate="store.speechConfig.speechRate"
       @close="closeTTSPanel"
-      @provider-change="changeSpeechProvider"
       @prev-chapter="prevChapter"
       @next-chapter="nextChapter"
       @advance="nextChapter"
@@ -597,7 +599,6 @@ import { useCommentPanelGlue } from '../composables/useCommentPanelGlue'
 import { useOverlayHistory } from '../composables/useOverlayHistory'
 import { useReaderKeyboard } from '../composables/useReaderKeyboard'
 import { useReaderTtsControls } from '../composables/useReaderTtsControls'
-import type { SpeechProvider } from '../composables/useReaderTts'
 import { useBookInfoModal } from '../composables/useBookInfoModal'
 import {
   useReadingPosition,
@@ -1557,9 +1558,9 @@ const {
   showTTSPanel,
   ttsPanelDismissed,
   speechTimerText,
-  handleTTS: handleLegacyTTS,
+  handleTTS,
   closeTTSPanel,
-  toggleSpeechFromPanel,
+  toggleSpeechPlayback,
   handleStopTTS,
   changeVoice,
   changeOpenAIVoice,
@@ -1586,26 +1587,24 @@ function onMultiPlaybackChange(playing: boolean, paused: boolean) {
   multiTtsPaused.value = paused
 }
 
-function changeSpeechProvider(provider: SpeechProvider) {
-  if (provider === store.speechConfig.provider) return
-  if (provider !== 'multi') multiSpeakerPanel.value?.stopPlayback()
-  store.setSpeechProvider(provider)
-  multiTtsPlaying.value = false
-  multiTtsPaused.value = false
-  ttsPanelDismissed.value = false
-  showTTSPanel.value = true
-}
+// 朗读引擎切换只在阅读器设置的「朗读引擎」区提供；面板卸载时多发音人播放
+// 会随组件销毁停止，这里只重置工具栏的播放状态显示
+watch(
+  () => store.speechConfig.provider,
+  () => {
+    if (store.speechConfig.provider !== 'multi') multiSpeakerPanel.value?.stopPlayback()
+    multiTtsPlaying.value = false
+    multiTtsPaused.value = false
+  }
+)
 
-function handleTTS() {
+// 工具栏播放/暂停按钮：只切换播放，不夹带打开面板
+function toggleTtsPlayback() {
   if (store.speechConfig.provider === 'multi') {
-    ttsPanelDismissed.value = false
-    showTTSPanel.value = true
-    if (multiTtsPlaying.value || multiTtsPaused.value) {
-      multiSpeakerPanel.value?.togglePlayback()
-    }
+    multiSpeakerPanel.value?.togglePlayback()
     return
   }
-  handleLegacyTTS()
+  toggleSpeechPlayback()
 }
 
 // 覆盖层历史栈：面板打开压入同 URL 历史标记，返回键只关最上层面板

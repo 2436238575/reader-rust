@@ -47,32 +47,27 @@
       class="tb-btn"
       :class="{ active: isSpeaking || isPaused }"
       @click="$emit('tts')"
-      :title="isSpeaking ? '暂停' : isPaused ? '继续' : '听书'"
+      title="听书"
     >
-      <svg
-        v-if="!isSpeaking"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-      >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
         <path
           d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"
         />
       </svg>
-      <svg
-        v-else-if="isPaused"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-      >
-        <path d="m5 3 14 9-14 9V3z" />
-      </svg>
-      <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+    </button>
+    <button
+      v-if="isSpeaking || isPaused"
+      class="tb-btn active"
+      @click="$emit('toggle-play')"
+      :title="isSpeaking ? '暂停' : '继续'"
+    >
+      <svg v-if="isSpeaking" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <rect x="6" y="4" width="4" height="16" />
         <rect x="14" y="4" width="4" height="16" />
+      </svg>
+      <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="m5 3 14 9-14 9V3z" />
       </svg>
     </button>
     <button
@@ -144,6 +139,7 @@ defineEmits<{
   search: []
   info: []
   tts: []
+  'toggle-play': []
   prev: []
   next: []
   progress: []

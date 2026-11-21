@@ -41,13 +41,9 @@ export function useReaderTtsControls(store: ReaderStore, options: ReaderTtsContr
     if (speechTimerTicker) clearInterval(speechTimerTicker)
   })
 
+  /// 工具栏「听书」按钮：只打开面板。播放切换在独立的播放/暂停按钮上，
+  /// 两件事不再复用同一按钮互相打架
   function handleTTS() {
-    // 朗读中/暂停中点工具栏按钮＝暂停/继续（按钮 title 就是这么承诺的），
-    // 同时打开面板；未开始时才只是打开面板
-    if (store.isSpeaking || store.isPaused) {
-      toggleSpeechFromPanel()
-      return
-    }
     ttsPanelDismissed.value = false
     showTTSPanel.value = true
   }
@@ -57,9 +53,7 @@ export function useReaderTtsControls(store: ReaderStore, options: ReaderTtsContr
     ttsPanelDismissed.value = true
   }
 
-  function toggleSpeechFromPanel() {
-    ttsPanelDismissed.value = false
-    showTTSPanel.value = true
+  function toggleSpeechPlayback() {
     // 暂停态恢复优先（pauseTTS 是 toggle）：此前 isSpeaking=false 会走成从头重读
     if (store.isPaused) {
       store.pauseTTS()
@@ -129,7 +123,7 @@ export function useReaderTtsControls(store: ReaderStore, options: ReaderTtsContr
     speechTimerText,
     handleTTS,
     closeTTSPanel,
-    toggleSpeechFromPanel,
+    toggleSpeechPlayback,
     handleStopTTS,
     changeVoice,
     changeOpenAIVoice,
