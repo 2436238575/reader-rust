@@ -57,6 +57,8 @@ BAD_CHARS = set(
     "谁哪怎什这那如若虽但因为所被让把给对向从跟和与却倒便即则于得呢吧啊哦呀嘛哈嗯唉喂的"
     "他她我你它"
 )
+# 对白邻接段开头的二字词（轻小说候选发现路径），见 collect_name_counts
+NEIGHBOUR_HEAD_RE = re.compile(r"^([\u4e00-\u9fa5]{2})")
 PREFIX_STOP = set("着到了的地得又便就也还才只正在从对向给被把将让和与跟问看朝冲见")
 NOISE_SUFFIX = set("说道问答喊叫笑哭叹气味地着转接言而吼口释声复充续")
 SURNAMES = set(
@@ -79,12 +81,14 @@ STOPWORDS = set(
     小心翼翼 一字一字 支支吾吾 压低声音 浅浅 询问 追问 补充 开口 说道 问道 答道
     声音 语气 嘴角 眼神 目光 脸色 表情 心中 心里 暗自 忽然 突然 顿时 随即 当即
     终于 依然 仍旧 仍然 果然 竟然 居然 当然 自然 显然 似乎 好像 仿佛 大概 也许
+    听到 听了 一直 看清 讨论 留下
     或许 只能 只好 不得不 忍不住 不由 不禁 下意识 一边 一面 这时 那时 此时 此刻
     当天 最后 首先 然后 接着 于是 所以 但是 可是 不过 而且 并且 因为 如果 虽然
     除非 只要 只有 无论 不管 即使 哪怕 与其 不如 而是 不是 就是 还是 也是 都是
     只是 真是 好似 如何 怎么 什么 为什么 这样 那样 这些 那些 他们 她们 我们 你们
     它们 众人 大家 有人 旁人 对方 两人 三人 一人 那人 这人 男人 女人 少年 少女
     老者 老头 保镖 医生 护士 老师 学生 警察 士兵 服务员 店主 老板 司机 管家 女仆
+    妈妈 爸爸 哥哥 姐姐 弟弟 妹妹 爷爷 奶奶 叔叔 阿姨
     侍女 侍卫 语声 话音 半晌 片刻 沉默 点头 摇头 皱眉 抬头 低头 回头 转身 伸手
     一把 一眼 一声 一句 之后 之前 起来 出来 过来 下来 上来 回来 进去 出去 告诉
     回答 说话 说着 说完 话音 语气 声音 嗓音 嗓子 声线
@@ -314,6 +318,54 @@ def collect_name_counts(chapters, seeds: set[str], dictionary: set[str]) -> coll
             lead = leading_name(paragraph, counts, dictionary)
             if lead:
                 counts[lead] += 1
+
+    # 轻小说排版：对白独立成段、说话人名字出现在邻接段开头（雪莉、蕾雅这类
+    # 音译名没有中文姓氏，姓氏词典与「名字+动词」结构都够不着）。名字靠
+    # 「对白邻接段开头反复出现的二字词」发现；台词归属交给 attribute_book
+    # 既有的 last_speaker 机制（名字段 → 纯对白段沿用）。
+    #
+    # 名字长度用「下一字符恒定性」判别，纯结构规则：完整二字名（雪莉）后面
+    # 跟的动作/助词各不相同；更长名被截出的前缀（米莉→米莉亚、典狱→典狱长）
+    # 后面永远跟同一个字——下一字符集合恰好一个就把它并进名字，贪心延伸
+    # 到四字为止；集合发散则按二字名计数。
+    adjacency: collections.Counter[str] = collections.Counter()
+    followups: dict[str, set[str]] = collections.defaultdict(set)
+    for chapter in chapters.values():
+        paragraphs = chapter.paragraphs
+        for position, paragraph in enumerate(paragraphs):
+            if not quote_spans(paragraph):
+                continue
+            for neighbour in (
+                paragraphs[position - 1] if position > 0 else None,
+                paragraphs[position + 1] if position + 1 < len(paragraphs) else None,
+            ):
+                if not neighbour or quote_spans(neighbour):
+                    continue
+                match = NEIGHBOUR_HEAD_RE.match(neighbour)
+                if not match:
+                    continue
+                token = match.group(1)
+                adjacency[token] += 1
+                for length in (2, 3):
+                    if len(neighbour) > length:
+                        followups[neighbour[:length]].add(neighbour[length])
+    discovered: set[str] = set()
+    for token, count in adjacency.items():
+        name = token
+        while len(name) < 4:
+            next_chars = followups.get(name)
+            if not next_chars or len(next_chars) != 1:
+                break
+            name += next(iter(next_chars))
+        if (
+            count >= 3
+            and name not in PRONOUNS
+            and name not in STOPWORDS
+            and not any(char in BAD_CHARS for char in name)
+        ):
+            counts[name] += count
+            discovered.add(name)
+
     for name in seeds:
         counts[name] = max(counts[name], 3)
 
@@ -321,7 +373,7 @@ def collect_name_counts(chapters, seeds: set[str], dictionary: set[str]) -> coll
     for name, count in counts.items():
         if len(name) < 2 or len(name) > 4 or name in PRONOUNS or name in STOPWORDS:
             continue
-        if not name_like(name, seeds):
+        if not name_like(name, seeds | discovered):
             continue
         if any(char in BAD_CHARS for char in name):
             continue

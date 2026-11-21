@@ -224,3 +224,78 @@ def test_synthesize_design_requires_description():
         raise AssertionError("应当拒绝空音色描述")
     except RuntimeError as exc:
         assert "voicedesign" in str(exc)
+
+
+# ─── 角色候选发现：两种排版形态共用一套管线 ───
+
+
+def _write_book(tmp_path: Path, text: str) -> Path:
+    book = tmp_path / "book.txt"
+    book.write_text(text, encoding="utf-8")
+    return book
+
+
+def test_adjacent_discovery_covers_light_novel_layout(tmp_path: Path):
+    """轻小说排版：对白独立成段、名字在对白邻接段开头，没有中文姓氏也没有
+    「名字+说道」结构——候选靠邻接段开头发现，三字名靠「下一字符全书恒定」
+    延伸拼全，归属交给 attribute_book 的 last_speaker 机制。"""
+    from tts_worker.book_cast import attribute_book, build_mention_dictionary, collect_name_counts
+    from tts_worker.tts_eval import load_chapters
+
+    text = "\n".join([
+        "第1章 开始",
+        "雪莉盯着面前的杯子，沉默不语。",
+        "“真的要喝下去吗？”",
+        "米莉亚托着腮想了想。",
+        "“味道好极了哦。”",
+        "米莉亚，声音压得很低。",
+        "“骗人的吧！”",
+        "米莉亚立刻反驳。",
+        "“不骗你。”",
+        "雪莉叹了口气。",
+        "“我尝一口。”",
+        "米莉亚托着腮想了想。",
+        "“那就交给你了。”",
+        "周围的人全都屏住呼吸。",
+        "“结束了吗？”",
+        "然后大家都散了。",
+        "然后大家都散了。",
+        "雪莉叹了口气。",
+        "“嗯。”",
+    ])
+    chapters = load_chapters(_write_book(tmp_path, text))
+    counts = collect_name_counts(chapters, set(), build_mention_dictionary(chapters))
+    # 二字名保持原样；三字名「米莉亚」由恒定延伸拼全而不是截断成「米莉」
+    assert counts["雪莉"] >= 3
+    assert counts["米莉亚"] >= 3
+    assert "米莉" not in counts
+    # 叙述套词不进候选：「周围」次数不足、「然后」在停用词表
+    assert "周围" not in counts
+    assert "然后" not in counts
+
+    stats = attribute_book(chapters, sorted(counts), {name: name for name in counts})
+    # 名字段 → 纯对白段沿用 last_speaker，台词都归得到人
+    assert stats["米莉亚"]["turns"] >= 3
+    assert stats["雪莉"]["turns"] >= 3
+
+
+def test_speech_verb_discovery_keeps_classic_layout(tmp_path: Path):
+    """传统排版：名字+说道 紧跟引号——既有路径不回归。"""
+    from tts_worker.book_cast import build_mention_dictionary, collect_name_counts
+    from tts_worker.tts_eval import load_chapters
+
+    text = "\n".join([
+        "第1章 开始",
+        "张三说道：“今天天气不错。”",
+        "李四笑道：“是啊。”",
+        "王五问道：“要一起去吗？”",
+        "张三说道：“走吧。”",
+        "李四笑道：“正好顺路。”",
+        "王五问道：“什么时候出发？”",
+        "张三说道：“就现在。”",
+        "李四笑道：“行。”",
+        "王五问道：“谁开车？”",
+    ])
+    chapters = load_chapters(_write_book(tmp_path, text))
+    counts = collect_name_counts(chapters, set(), build_mention_dictionary(chapters))
+    assert {name for name in counts if len(name) == 2} >= {"张三", "李四", "王五"}
