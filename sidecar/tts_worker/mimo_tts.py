@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import ipaddress
 import json
 import math
@@ -18,11 +19,15 @@ import socket
 import sys
 import threading
 import time
+import wave
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from urllib import error, parse, request
+from typing import Callable
+from urllib import parse
+
+import httpx
 
 DEFAULT_ENV = Path(__file__).resolve().parent / ".env"
 DEFAULT_HOST = "https://api.xiaomimimo.com"
@@ -32,11 +37,6 @@ MIMO_DESIGN_MODEL = "mimo-v2.5-tts-voicedesign"
 MIMO_CLONE_MODEL = "mimo-v2.5-tts-voiceclone"
 
 TEXT_ONLY_RE = re.compile(r"[^\w\u4e00-\u9fff]+")
-
-
-class NoRedirect(request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 _ROLLOUT_LOCK = threading.Lock()
@@ -136,29 +136,24 @@ def validate_endpoint(raw: str) -> str:
 
 
 def wav_info(data: bytes) -> dict | None:
-    if len(data) < 44 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+    """标准库 wave 门禁：非 PCM（float32、WAVE_FORMAT_EXTENSIBLE 等）一律拒绝，
+    与 concat_wavs 拼接阶段的判定同口径——能过这里的文件拼接时不会再被拒。"""
+    try:
+        with wave.open(io.BytesIO(data)) as handle:
+            channels = handle.getnchannels()
+            rate = handle.getframerate()
+            bits = handle.getsampwidth() * 8
+            frames = handle.getnframes()
+    except (wave.Error, EOFError):
         return None
-    pos = 12
-    fmt = None
-    while pos + 8 <= len(data):
-        chunk_id = data[pos : pos + 4]
-        size = int.from_bytes(data[pos + 4 : pos + 8], "little")
-        if chunk_id == b"fmt " and size >= 16:
-            fmt = data[pos + 8 : pos + 8 + size]
-        elif chunk_id == b"data" and fmt is not None:
-            channels = int.from_bytes(fmt[2:4], "little")
-            rate = int.from_bytes(fmt[4:8], "little")
-            bits = int.from_bytes(fmt[14:16], "little")
-            if rate and channels and bits:
-                duration = size / (rate * channels * bits / 8)
-                return {
-                    "channels": channels,
-                    "rate": rate,
-                    "bits": bits,
-                    "duration": round(duration, 2),
-                }
-        pos += 8 + size + (size & 1)
-    return None
+    if not (channels and rate and bits and frames):
+        return None
+    return {
+        "channels": channels,
+        "rate": rate,
+        "bits": bits,
+        "duration": round(frames / rate, 2),
+    }
 
 
 @dataclass
@@ -168,39 +163,57 @@ class TtsClient:
     model: str
     timeout: int = 120
     attempts: int = 3
-    opener: request.OpenerDirector = None
 
     def __post_init__(self) -> None:
-        self.opener = request.build_opener(NoRedirect)
+        # httpx 默认不跟随重定向，端点已在 validate_endpoint 收口为公网 https；
+        # Client 线程安全，供 ThreadPoolExecutor 并发调用
+        self._http = httpx.Client(
+            timeout=self.timeout,
+            headers={"api-key": self.api_key},
+            follow_redirects=False,
+        )
 
-    def synthesize(self, text: str, voice: str, style: str = "") -> dict:
-        message_list = []
-        if style.strip():
-            message_list.append({"role": "user", "content": style.strip()})
-        message_list.append({"role": "assistant", "content": text})
-        body = {
-            "model": self.model,
-            "messages": message_list,
-            "audio": {"format": "wav", "voice": voice},
-            "stream": False,
-        }
-        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    def _post_chat(
+        self,
+        body: dict,
+        *,
+        attempts: int,
+        wait_cap: int,
+        backoff: Callable[[int, int], float],
+        failure_label: str,
+    ) -> dict:
+        """POST /v1/chat/completions 并解码音频；preset/design/clone 的公共传输层。
+
+        backoff(attempt, status) 给出 HTTP 错误重试前的等待秒数（Retry-After 优先，
+        总量不超过 wait_cap）；400/401/403 不重试；无音频/响应无效与传输错误
+        一律按 2**attempt 间隔重试。
+        """
         url = self.base_url + "/v1/chat/completions"
+        model_name = str(body.get("model") or self.model)
         last_error = ""
-        for attempt in range(1, self.attempts + 1):
+        for attempt in range(1, attempts + 1):
             started = time.perf_counter()
             try:
-                req = request.Request(
-                    url,
-                    data=payload,
-                    headers={"Content-Type": "application/json", "api-key": self.api_key},
-                    method="POST",
-                )
-                with self.opener.open(req, timeout=self.timeout) as resp:
-                    raw = resp.read()
+                response = self._http.post(url, json=body)
                 elapsed = time.perf_counter() - started
-                parsed = json.loads(raw.decode("utf-8"))
-                record_model_io("mimo-tts", str(body.get("model") or self.model), body, response=raw.decode("utf-8", "replace"), endpoint=url)
+                raw = response.text
+                if response.status_code >= 400:
+                    record_model_io(
+                        "mimo-tts", model_name, body,
+                        response=raw, error_text=f"HTTP {response.status_code}", endpoint=url,
+                    )
+                    last_error = f"HTTP {response.status_code}: {raw[:300]}"
+                    if response.status_code in (400, 401, 403):
+                        break
+                    retry_after = response.headers.get("Retry-After", "")
+                    wait = (
+                        float(retry_after)
+                        if retry_after.isdigit()
+                        else backoff(attempt, response.status_code)
+                    )
+                    time.sleep(min(wait, wait_cap))
+                    continue
+                parsed = json.loads(raw)
                 audio_b64 = (
                     parsed.get("choices", [{}])[0]
                     .get("message", {})
@@ -208,30 +221,40 @@ class TtsClient:
                     .get("data")
                 )
                 if not audio_b64:
-                    snippet = raw.decode("utf-8", "replace")[:300]
-                    raise RuntimeError(f"响应里没有音频: {snippet}")
-                audio = base64.b64decode(audio_b64)
-                return {"audio": audio, "elapsed": elapsed, "attempt": attempt}
-            except error.HTTPError as exc:
-                elapsed = time.perf_counter() - started
-                full_detail = exc.read().decode("utf-8", "replace")
-                record_model_io("mimo-tts", str(body.get("model") or self.model), body, response=full_detail, error_text=f"HTTP {exc.code}", endpoint=url)
-                detail = full_detail[:300]
-                last_error = f"HTTP {exc.code}: {detail}"
-                if exc.code in (401, 403, 400):
-                    break
-                retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                wait = float(retry_after) if retry_after and retry_after.isdigit() else 2 ** attempt
-                time.sleep(min(wait, 20))
-            except (error.URLError, TimeoutError, json.JSONDecodeError, RuntimeError) as exc:
-                elapsed = time.perf_counter() - started
-                record_model_io("mimo-tts", str(body.get("model") or self.model), body, error_text=f"{type(exc).__name__}: {exc}", endpoint=url)
+                    raise RuntimeError(f"响应里没有音频: {raw[:300]}")
+                record_model_io("mimo-tts", model_name, body, response=raw, endpoint=url)
+                return {
+                    "audio": base64.b64decode(audio_b64),
+                    "elapsed": elapsed,
+                    "attempt": attempt,
+                }
+            except (httpx.HTTPError, TimeoutError, json.JSONDecodeError, RuntimeError) as exc:
+                record_model_io(
+                    "mimo-tts", model_name, body,
+                    error_text=f"{type(exc).__name__}: {exc}", endpoint=url,
+                )
                 last_error = f"{type(exc).__name__}: {exc}"
-                if attempt < self.attempts:
+                if attempt < attempts:
                     time.sleep(2 ** attempt)
-            finally:
-                del started
-        raise RuntimeError(last_error or "合成失败")
+        raise RuntimeError(last_error or failure_label)
+
+    def synthesize(self, text: str, voice: str, style: str = "") -> dict:
+        messages = []
+        if style.strip():
+            messages.append({"role": "user", "content": style.strip()})
+        messages.append({"role": "assistant", "content": text})
+        return self._post_chat(
+            {
+                "model": self.model,
+                "messages": messages,
+                "audio": {"format": "wav", "voice": voice},
+                "stream": False,
+            },
+            attempts=self.attempts,
+            wait_cap=20,
+            backoff=lambda attempt, status: float(2 ** attempt),
+            failure_label="合成失败",
+        )
 
     def synthesize_design(self, text: str, description: str, style: str = "") -> dict:
         description = description.strip()
@@ -243,122 +266,44 @@ class TtsClient:
                 "\n\n本次朗读的表演要求：" + style.strip()
                 + "\n只调整本次表演，保持上述基准音色。"
             )
-        body = {
-            "model": MIMO_DESIGN_MODEL,
-            "messages": [
-                {"role": "user", "content": instruction},
-                {"role": "assistant", "content": text},
-            ],
-            "audio": {"format": "wav"},
-            "stream": False,
-        }
-        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        url = self.base_url + "/v1/chat/completions"
-        last_error = ""
-        for attempt in range(1, self.attempts + 1):
-            started = time.perf_counter()
-            try:
-                req = request.Request(
-                    url,
-                    data=payload,
-                    headers={"Content-Type": "application/json", "api-key": self.api_key},
-                    method="POST",
-                )
-                with self.opener.open(req, timeout=self.timeout) as resp:
-                    raw = resp.read()
-                elapsed = time.perf_counter() - started
-                parsed = json.loads(raw.decode("utf-8"))
-                record_model_io("mimo-tts", str(body.get("model") or self.model), body, response=raw.decode("utf-8", "replace"), endpoint=url)
-                audio_b64 = (
-                    parsed.get("choices", [{}])[0]
-                    .get("message", {})
-                    .get("audio", {})
-                    .get("data")
-                )
-                if not audio_b64:
-                    snippet = raw.decode("utf-8", "replace")[:300]
-                    raise RuntimeError(f"响应里没有音频: {snippet}")
-                audio = base64.b64decode(audio_b64)
-                return {"audio": audio, "elapsed": elapsed, "attempt": attempt}
-            except error.HTTPError as exc:
-                full_detail = exc.read().decode("utf-8", "replace")
-                record_model_io("mimo-tts", str(body.get("model") or self.model), body, response=full_detail, error_text=f"HTTP {exc.code}", endpoint=url)
-                detail = full_detail[:300]
-                last_error = f"HTTP {exc.code}: {detail}"
-                if exc.code in (401, 403, 400):
-                    break
-                retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                wait = float(retry_after) if retry_after and retry_after.isdigit() else 2 ** attempt
-                time.sleep(min(wait, 20))
-            except (error.URLError, TimeoutError, json.JSONDecodeError, RuntimeError) as exc:
-                record_model_io("mimo-tts", str(body.get("model") or self.model), body, error_text=f"{type(exc).__name__}: {exc}", endpoint=url)
-                last_error = f"{type(exc).__name__}: {exc}"
-                if attempt < self.attempts:
-                    time.sleep(2 ** attempt)
-            finally:
-                del started
-        raise RuntimeError(last_error or "voicedesign 合成失败")
+        return self._post_chat(
+            {
+                "model": MIMO_DESIGN_MODEL,
+                "messages": [
+                    {"role": "user", "content": instruction},
+                    {"role": "assistant", "content": text},
+                ],
+                "audio": {"format": "wav"},
+                "stream": False,
+            },
+            attempts=self.attempts,
+            wait_cap=20,
+            backoff=lambda attempt, status: float(2 ** attempt),
+            failure_label="voicedesign 合成失败",
+        )
 
     def synthesize_clone(self, text: str, sample_uri: str, style: str = "") -> dict:
         if not sample_uri.startswith("data:audio/"):
             raise RuntimeError("voiceclone 需要 data:audio/...;base64 样本")
-        message_list = []
+        messages = []
         if style.strip():
-            message_list.append({"role": "user", "content": style.strip()})
-        message_list.append({"role": "assistant", "content": text})
-        body = {
-            "model": MIMO_CLONE_MODEL,
-            "messages": message_list,
-            "audio": {"format": "wav", "voice": sample_uri},
-            "stream": False,
-        }
-        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        url = self.base_url + "/v1/chat/completions"
-        last_error = ""
-        for attempt in range(1, max(self.attempts, 5) + 1):
-            started = time.perf_counter()
-            try:
-                req = request.Request(
-                    url,
-                    data=payload,
-                    headers={"Content-Type": "application/json", "api-key": self.api_key},
-                    method="POST",
-                )
-                with self.opener.open(req, timeout=self.timeout) as resp:
-                    raw = resp.read()
-                elapsed = time.perf_counter() - started
-                parsed = json.loads(raw.decode("utf-8"))
-                record_model_io("mimo-tts", str(body.get("model") or self.model), body, response=raw.decode("utf-8", "replace"), endpoint=url)
-                audio_b64 = (
-                    parsed.get("choices", [{}])[0]
-                    .get("message", {})
-                    .get("audio", {})
-                    .get("data")
-                )
-                if not audio_b64:
-                    snippet = raw.decode("utf-8", "replace")[:300]
-                    raise RuntimeError(f"响应里没有音频: {snippet}")
-                audio = base64.b64decode(audio_b64)
-                return {"audio": audio, "elapsed": elapsed, "attempt": attempt}
-            except error.HTTPError as exc:
-                full_detail = exc.read().decode("utf-8", "replace")
-                record_model_io("mimo-tts", str(body.get("model") or self.model), body, response=full_detail, error_text=f"HTTP {exc.code}", endpoint=url)
-                detail = full_detail[:300]
-                last_error = f"HTTP {exc.code}: {detail}"
-                if exc.code in (401, 403, 400):
-                    break
-                retry_after = exc.headers.get("Retry-After") if exc.headers else None
-                base = 5 if exc.code == 429 else 2 ** attempt
-                wait = float(retry_after) if retry_after and retry_after.isdigit() else base * attempt
-                time.sleep(min(wait, 30))
-            except (error.URLError, TimeoutError, json.JSONDecodeError, RuntimeError) as exc:
-                record_model_io("mimo-tts", str(body.get("model") or self.model), body, error_text=f"{type(exc).__name__}: {exc}", endpoint=url)
-                last_error = f"{type(exc).__name__}: {exc}"
-                if attempt < self.attempts:
-                    time.sleep(2 ** attempt)
-            finally:
-                del started
-        raise RuntimeError(last_error or "voiceclone 合成失败")
+            messages.append({"role": "user", "content": style.strip()})
+        messages.append({"role": "assistant", "content": text})
+        return self._post_chat(
+            {
+                "model": MIMO_CLONE_MODEL,
+                "messages": messages,
+                "audio": {"format": "wav", "voice": sample_uri},
+                "stream": False,
+            },
+            # 克隆按更保守的节奏重试：至少 5 次，429 的退避基数 5 秒/次
+            attempts=max(self.attempts, 5),
+            wait_cap=30,
+            backoff=lambda attempt, status: (
+                float(5 * attempt) if status == 429 else float((2 ** attempt) * attempt)
+            ),
+            failure_label="voiceclone 合成失败",
+        )
 
 
 def safe_name(value: str) -> str:

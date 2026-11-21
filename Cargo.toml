@@ -52,14 +52,16 @@ hex = "0.4"
 # 抬到 8.2.0 修复 RUSTSEC-2026-0398 / RUSTSEC-2026-0403
 zstd = "0.14.3"
 scraper = "0.29"
+# TTS 正文导出的 HTML 实体解码（WHATWG 全量表）：中文书源常见 &mdash;/&hellip;/&ldquo; 等
+html-escape = "0.2"
 # RFC 9535 完整实现（维护活跃）；旧的 jsonpath_lib 0.3 多年未维护且解析器可 panic。
 # 方言差异：不支持 `=~` 正则过滤，改用 match()/search() 函数（见 docs/reference/book-source-rules.md §9.1）
 jsonpath-rfc9535 = "0.1.2"
 regex = "1"
 rquickjs = { version = "0.14", features = ["futures", "classes", "properties"] }
 # 入站防护（api/inbound_guard.rs）：并发上限用 tower::limit。
-# util 的 ServiceExt::oneshot 只在测试里驱动测试路由，放 dev-dependencies。
-tower = { version = "0.5", features = ["limit"] }
+# util 的 ServiceExt::oneshot 驱动 ServeFile（TTS 音频的 Range 响应）与测试路由。
+tower = { version = "0.5", features = ["limit", "util"] }
 # compression-br：Brotli 对 JSON 文本比 gzip 再省 15-25%，按 Accept-Encoding 自动协商
 tower-http = { version = "0.7", features = ["trace", "cors", "request-id", "fs", "set-header", "compression-gzip", "compression-br"] }
 http = "1"

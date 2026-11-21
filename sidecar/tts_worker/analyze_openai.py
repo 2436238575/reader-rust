@@ -15,15 +15,21 @@ from urllib import error, parse, request
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from mimo_tts import NoRedirect, load_env, record_model_io, use_text_profile  # noqa: E402
+
+class NoRedirect(request.HTTPRedirectHandler):
+    """OpenAI 兼容端点不跟随重定向，防止凭据被带往非预期主机。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+from mimo_tts import load_env, record_model_io, use_text_profile  # noqa: E402
 from tts_eval import (  # noqa: E402
     SCHEMA,
-    SYSTEM_PROMPT,
     TONES,
     PRONOUNS,
     Character,
     alias_map,
-    base_voice_description,
     build_messages,
     character_voice_text,
     clean_performance_hints,

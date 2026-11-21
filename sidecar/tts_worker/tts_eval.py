@@ -459,7 +459,13 @@ def prune_aliases(roster: dict[str, Character]) -> None:
         character.aliases = [a for a in character.aliases if a not in names]
 
 
-PRONOUNS = {"我", "我们", "咱们", "你", "你们", "他", "她", "它", "他们", "她们", "大家"}
+# 代词/非角色名统一词表：book_cast 的候选过滤、resolve_speaker 的归一与
+# tts_spans 的说话人归一共用同一份（此前 book_cast 另有一份且口径不一致，
+# 方言代词「咱/俺」与泛称「大家」按并集收进来，「旁白」防误抓成角色名）
+PRONOUNS = {
+    "我", "我们", "咱们", "你", "你们", "他", "她", "它",
+    "他们", "她们", "咱", "俺", "大家", "旁白",
+}
 
 
 def merge_suffix_names(roster: dict[str, Character]) -> None:

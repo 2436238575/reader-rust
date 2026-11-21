@@ -57,6 +57,32 @@ from tts_eval import validate_endpoint as validate_ollama  # noqa: E402
 
 OPEN_QUOTES = {"“": "”", "「": "」", "『": "』"}
 CLOSE_QUOTES = set(OPEN_QUOTES.values())
+
+
+def quote_ranges(text: str) -> tuple[list[tuple[int, int]], bool]:
+    """外层引号段（含引号）在段落中的位置与引号栈是否平衡。
+
+    栈式配对是 book_cast 与本模块共用的原语：嵌套引号整段归外层，
+    不匹配的闭引号按字面字符处理；不平衡时最后一段开区间到文本末，
+    调用方自行决定降级行为（book_cast 照常返回，split_spans 整段降级为叙述）。
+    """
+    spans: list[tuple[int, int]] = []
+    stack: list[str] = []
+    start = -1
+    for position, char in enumerate(text):
+        if char in OPEN_QUOTES:
+            if not stack:
+                start = position
+            stack.append(OPEN_QUOTES[char])
+        elif char in CLOSE_QUOTES:
+            if stack and char == stack[-1]:
+                stack.pop()
+                if not stack and start >= 0:
+                    spans.append((start, position + 1))
+                    start = -1
+    if stack and start >= 0:
+        spans.append((start, len(text)))
+    return spans, not stack
 EMPHASIS_QUOTE_CHARS = 6
 LABEL_ONLY_RE = re.compile(r"^[\s\u3000]*[\w\u4e00-\u9fff·、]{1,8}[：:][\s\u3000]*$")
 SPEAKER_SCHEMA = {
@@ -83,34 +109,18 @@ class Span:
 
 
 def split_spans(text: str) -> list[tuple[str, bool]]:
-    spans: list[tuple[str, bool]] = []
-    buffer: list[str] = []
-    stack: list[str] = []
-    for char in text:
-        if char in OPEN_QUOTES:
-            if not stack:
-                if buffer:
-                    spans.append(("".join(buffer), False))
-                    buffer = []
-                stack.append(OPEN_QUOTES[char])
-            else:
-                stack.append(OPEN_QUOTES[char])
-            buffer.append(char)
-        elif char in CLOSE_QUOTES:
-            if stack and char == stack[-1]:
-                stack.pop()
-                buffer.append(char)
-                if not stack:
-                    spans.append(("".join(buffer), True))
-                    buffer = []
-            else:
-                buffer.append(char)
-        else:
-            buffer.append(char)
-    if buffer:
-        spans.append(("".join(buffer), bool(stack)))
-    if stack:
+    ranges, balanced = quote_ranges(text)
+    if not balanced:
         return [(text, False)]
+    spans: list[tuple[str, bool]] = []
+    cursor = 0
+    for start, end in ranges:
+        if cursor < start:
+            spans.append((text[cursor:start], False))
+        spans.append((text[start:end], True))
+        cursor = end
+    if cursor < len(text):
+        spans.append((text[cursor:], False))
     return [(value, quote) for value, quote in spans if value.strip()]
 
 

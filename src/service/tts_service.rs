@@ -933,38 +933,13 @@ fn to_plaintext(content: &str) -> String {
         .lines()
         .map(|line| {
             let text = crate::util::text::strip_html_tags(line);
-            decode_entities(&text)
+            // WHATWG 全量实体表（含 &mdash;/&hellip;/&ldquo; 等中文书源常见命名实体），
+            // 数字实体同样覆盖；未识别的实体按字面文本保留
+            html_escape::decode_html_entities(&text).into_owned()
         })
         .filter(|line| !line.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn decode_entities(value: &str) -> String {
-    let Some(numeric) = crate::util::text::compiled_regex(r"&#(?:x([0-9A-Fa-f]+)|([0-9]+));")
-    else {
-        return value.to_string();
-    };
-    let decoded = numeric.replace_all(value, |caps: &regex::Captures| {
-        let (digits, radix) = if let Some(hex) = caps.get(1) {
-            (hex.as_str(), 16)
-        } else if let Some(decimal) = caps.get(2) {
-            (decimal.as_str(), 10)
-        } else {
-            return caps[0].to_string();
-        };
-        u32::from_str_radix(digits, radix)
-            .ok()
-            .and_then(char::from_u32)
-            .map(|ch| ch.to_string())
-            .unwrap_or_else(|| caps[0].to_string())
-    });
-    decoded
-        .replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&amp;", "&")
 }
 
 #[cfg(test)]
@@ -977,7 +952,9 @@ mod tests {
             "<script>alert(1)</script><p>第一行&amp;说明</p><p>&#31532;二行<br>&#x7b2c;三行</p>",
         );
         assert_eq!(text, "第一行&说明\n第二行\n第三行");
-        assert_eq!(decode_entities("&amp;#31532;"), "&#31532;");
+        // 命名实体走 WHATWG 全量表；未识别的按字面保留
+        let named = to_plaintext("<p>&mdash;&hellip;&ldquo;引&middot;号&rdquo;&amp;#31532;</p>");
+        assert_eq!(named, "—…“引·号”&#31532;");
     }
 
     #[test]

@@ -25,22 +25,21 @@ sys.path.insert(0, str(Path(__file__).parent))
 from analyze_openai import openai_chat  # noqa: E402
 from mimo_tts import load_env, use_text_profile  # noqa: E402
 from tts_eval import (  # noqa: E402
+    PRONOUNS,
     base_voice_description,
-    character_voice_text,
     clean_performance_hints,
     load_chapters,
     normalize_name,
     normalize_role,
     parse_content,
 )
-from tts_spans import CLOSE_QUOTES, OPEN_QUOTES  # noqa: E402
+from tts_spans import quote_ranges  # noqa: E402
 
 DEFAULT_TOP = 40
 DEFAULT_BATCH = 14
 DEFAULT_EVIDENCE_CHARS = 4200
 QUOTE_LIMIT = 200
 CLUE_LIMIT = 120
-PRONOUNS = {"我", "你", "他", "她", "它", "我们", "你们", "他们", "她们", "咱", "俺", "旁白"}
 
 VERBS = (
     "说道|问道|答道|笑道|喊道|叫道|开口道|开口|低声道|轻声道|沉声道|淡淡道|冷声道|"
@@ -195,24 +194,8 @@ def name_like(name: str, seeds: set[str]) -> bool:
 
 
 def quote_spans(text: str) -> list[tuple[int, int]]:
-    """返回外层引号片段在段落中的位置（含引号）。"""
-    spans: list[tuple[int, int]] = []
-    stack: list[str] = []
-    start = -1
-    for position, char in enumerate(text):
-        if char in OPEN_QUOTES:
-            if not stack:
-                start = position
-            stack.append(OPEN_QUOTES[char])
-        elif char in CLOSE_QUOTES:
-            if stack and char == stack[-1]:
-                stack.pop()
-                if not stack and start >= 0:
-                    spans.append((start, position + 1))
-                    start = -1
-    if stack and start >= 0:
-        spans.append((start, len(text)))
-    return spans
+    """返回外层引号片段在段落中的位置（含引号）；配对算法与 tts_spans 共用。"""
+    return quote_ranges(text)[0]
 
 
 def strip_quotes(text: str) -> str:
