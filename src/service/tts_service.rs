@@ -477,8 +477,19 @@ impl TtsService {
         } else {
             chapters
         };
-        self.export_text(&job_dir, user_ns, book, &selected, task_id, cancel)
-            .await?;
+        // 角色表导出容忍纯图章节（封面/插图页没有可朗读文本，跳过）；
+        // 单章任务只有目标章为空才是错误，陪跑的前一章同样跳过
+        let required_chapter_index = chapter_index.map(|index| index as i32);
+        self.export_text(
+            &job_dir,
+            user_ns,
+            book,
+            &selected,
+            task_id,
+            cancel,
+            required_chapter_index,
+        )
+        .await?;
         let speech = self.ensure_ready().await?;
         let cast_path = self
             .cast_path(user_ns, book_id)?
@@ -535,8 +546,10 @@ impl TtsService {
         chapters: &[BookChapter],
         task_id: &str,
         cancel: &Arc<AtomicBool>,
+        required_chapter_index: Option<i32>,
     ) -> Result<(), Problem> {
         let mut output = String::new();
+        let mut exported = 0usize;
         for (position, chapter) in chapters.iter().enumerate() {
             if cancel.load(Ordering::SeqCst) {
                 return Err(Problem::new(ErrorCode::Conflict).detail("任务已取消"));
@@ -544,9 +557,26 @@ impl TtsService {
             let content = self.fetch_chapter_content(user_ns, book, chapter).await?;
             let text = to_plaintext(&content);
             if text.trim().is_empty() {
-                return Err(Problem::new(ErrorCode::ValidationFailed)
-                    .detail(format!("第 {} 章没有可用正文", chapter.index + 1)));
+                // 封面、插图页等纯图章节没有可朗读文本。worker 侧按章号定位、
+                // 天然容忍缺章（previous_chapter_tail 按最近可用章取上下文），
+                // 所以导出侧直接跳过即可；只有任务的目标章为空才是真错误。
+                if required_chapter_index == Some(chapter.index) {
+                    return Err(Problem::new(ErrorCode::ValidationFailed)
+                        .detail(format!("第 {} 章没有可用正文", chapter.index + 1)));
+                }
+                self.tasks.emit_progress_with_phase(
+                    task_id,
+                    (position + 1) as u32,
+                    chapters.len() as u32,
+                    Some(format!(
+                        "第 {} 章无正文（图片章节），已跳过",
+                        chapter.index + 1
+                    )),
+                    Some("loading".to_string()),
+                );
+                continue;
             }
+            exported += 1;
             output.push_str(&format!("第{}章 {}\n", chapter.index + 1, chapter.title));
             output.push_str(&text);
             output.push_str("\n\n");
@@ -562,6 +592,10 @@ impl TtsService {
                 Some(format!("已导出 {}/{} 章", position + 1, chapters.len())),
                 Some("loading".to_string()),
             );
+        }
+        if exported == 0 {
+            return Err(Problem::new(ErrorCode::ValidationFailed)
+                .detail("没有可用正文：整本书可能都是图片章节，无法生成多发音人内容"));
         }
         tokio::fs::write(job_dir.join("input.txt"), output)
             .await

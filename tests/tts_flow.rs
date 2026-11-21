@@ -73,8 +73,12 @@ impl Server {
     }
 
     async fn upload(&self) -> String {
+        self.upload_text("第1章 开始\n苏桃：“你好。”\n\n第2章 后续\n旁白正文。")
+            .await
+    }
+
+    async fn upload_text(&self, text: &str) -> String {
         let boundary = "----tts-flow";
-        let text = "第1章 开始\n苏桃：“你好。”\n\n第2章 后续\n旁白正文。";
         let body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"测试.txt\"\r\nContent-Type: text/plain\r\n\r\n{text}\r\n--{boundary}--\r\n");
         let response = self
             .client
@@ -130,6 +134,27 @@ impl Server {
             match view["state"].as_str().unwrap() {
                 "succeeded" => return,
                 "failed" | "cancelled" => panic!("task failed: {view}"),
+                _ => tokio::time::sleep(Duration::from_millis(25)).await,
+            }
+        }
+        panic!("task timeout");
+    }
+
+    async fn wait_task_failed(&self, task: &Value) -> Value {
+        let id = task["id"].as_str().unwrap();
+        for _ in 0..200 {
+            let response = self
+                .client
+                .get(format!("{}/v1/tasks/{id}", self.base_url))
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .unwrap();
+            let view: Value = response.json().await.unwrap();
+            match view["state"].as_str().unwrap() {
+                "failed" => return view,
+                "succeeded" => panic!("task unexpectedly succeeded: {view}"),
+                "cancelled" => panic!("task cancelled: {view}"),
                 _ => tokio::time::sleep(Duration::from_millis(25)).await,
             }
         }
@@ -195,6 +220,54 @@ async fn cast_chapter_manifest_and_audio_flow() {
     let bytes = response.bytes().await.unwrap();
     assert_eq!(bytes.len(), 4844);
     assert_eq!(&bytes[..4], b"RIFF");
+}
+
+#[tokio::test]
+async fn cast_and_chapter_tasks_skip_image_only_chapters() {
+    let server = Server::start().await;
+    // 第 1 章是封面（空正文）、第 2 章起才有可朗读内容；本地 epub 的
+    // BookWalker 封面章在这条链路上就是空正文章
+    let book_id = server
+        .upload_text("第1章 封面\n\n第2章 开始\n苏桃：“你好。”\n\n第3章 后续\n旁白正文。")
+        .await;
+
+    // 角色表导出跳过空章而不是让整个任务失败
+    let cast_task = server
+        .post_task(&format!("/v1/books/{book_id}/tts/cast"))
+        .await;
+    server.wait_task(&cast_task).await;
+
+    // 合成第 2 章：陪跑的第 1 章是空章，同样跳过
+    let chapter_task = server
+        .post_task(&format!("/v1/books/{book_id}/tts/chapters/1"))
+        .await;
+    server.wait_task(&chapter_task).await;
+    let manifest: Value = server
+        .client
+        .get(format!(
+            "{}/v1/books/{book_id}/tts/chapters/1",
+            server.base_url
+        ))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(manifest["chapterIndex"], 1);
+
+    // 对空章本身发起合成：目标章为空才是真错误
+    let empty_task = server
+        .post_task(&format!("/v1/books/{book_id}/tts/chapters/0"))
+        .await;
+    let failed = server.wait_task_failed(&empty_task).await;
+    assert!(
+        failed["error"]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("第 1 章没有可用正文")),
+        "unexpected failure detail: {failed}"
+    );
 }
 
 #[tokio::test]
