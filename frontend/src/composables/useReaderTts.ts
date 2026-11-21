@@ -18,7 +18,7 @@ interface PreloadedOpenAIAudio {
 
 const OPENAI_AUDIO_PRELOAD_LIMIT = 8
 
-export type SpeechProvider = 'system' | 'openai'
+export type SpeechProvider = 'system' | 'openai' | 'multi'
 export type OpenAISpeechSource = 'browser' | 'server'
 export type OpenAISpeechFormat = 'mp3' | 'wav' | 'opus' | 'flac' | 'pcm'
 export type OpenAISpeechRequestMode = 'chunked' | 'merged'
@@ -94,7 +94,11 @@ export function useReaderTts(content: Ref<string>) {
     return !!speechConfig.openaiBaseUrl.trim()
   })
   const speechProviderLabel = computed(() =>
-    speechConfig.provider === 'openai' ? 'OpenAI Speech' : '系统语音'
+    speechConfig.provider === 'multi'
+      ? '多发音人'
+      : speechConfig.provider === 'openai'
+        ? 'OpenAI Speech'
+        : '系统语音'
   )
   const speechStopAt = ref(0)
   let speechStopTimer: number | null = null
@@ -170,6 +174,7 @@ export function useReaderTts(content: Ref<string>) {
   }
 
   function setSpeechProvider(provider: SpeechProvider) {
+    if (speechConfig.provider !== provider) stopTTS(false)
     speechConfig.provider = provider
     clearPreloadedOpenAIAudio()
     saveSpeechConfig()
@@ -729,6 +734,8 @@ export function useReaderTts(content: Ref<string>) {
   }
 
   function startTTS(text?: string, options: TTSOptions = {}, interruptCurrent = true) {
+    // 多发音人是整章音频，由 MultiSpeakerTtsPanel 独占；不能落入逐段状态机。
+    if (speechConfig.provider === 'multi') return
     const hasActiveSystemSpeech = !!synth && (synth.speaking || synth.pending || !!currentUtterance)
     const hasActiveOpenAISpeech = !!currentOpenAIAudio || !!currentOpenAIAbortController
 
@@ -775,6 +782,7 @@ export function useReaderTts(content: Ref<string>) {
   }
 
   function pauseTTS() {
+    if (speechConfig.provider === 'multi') return
     if (speechConfig.provider === 'openai') {
       if (!currentOpenAIAudio) return
       if (currentOpenAIAudio.paused) {

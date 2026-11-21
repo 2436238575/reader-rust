@@ -155,6 +155,8 @@ src/
                           重放吊销 family
     agent_sidecar_service.rs AI 资料编排：spawn Python sidecar、逐章 run/result 泵、
                           工具应答（统一内容链路）、单章看门狗、任务注册表与取消
+    tts_service.rs          多发音人 TTS：正文导出、每书任务互斥、tts_worker 进程管理、
+                          文件持久化 manifest、缓存与流式 WAV 读取
   parser/                 规则解析引擎
     rule_engine/          核心（目录：kernel 字段求值内核与模板插值 + search/info/toc/
                           content/review/image 六个用途子模块，测试随簇同迁）
@@ -179,8 +181,9 @@ src/
                           （图片加载与正文回源的单飞收口，满员逐出跳过在用锁）
 frontend/                 Vue 3 + TypeScript + Vite + Pinia 前端
 docs/                     VitePress 文档站，见文末「文档地图」
-sidecar/                  AI 资料编排 Python sidecar（stdio NDJSON；依赖由 uv 自动管理，见配置文档）
+sidecar/                  Python workers（stdio NDJSON；AI 资料依赖由 uv 管理，TTS 算法只用标准库）
   agent_sidecar/          agent 循环、提示词、patch 归一化合并、模型客户端
+  tts_worker/             多发音人选角、lite 归属、direct design、缓存与 WAV 拼接
   tests/                  pytest，与前端展示层共用口径的领域规则在此逐字移植
 tests/                    Rust 集成测试 + Playwright e2e
 scripts/release.sh        发布脚本
@@ -407,6 +410,7 @@ XPath 有资源上限（长度 8KB / 嵌套 64 层 / 总步数 100、`//` 50）�
 - 纯逻辑的单元测试就近放在 `src` 的内联 `#[cfg(test)]` 模块里。
 - 跨层行为放 `tests/`，用假上游覆盖 HTTP、存储、缓存与导入链路。鉴权、评论、章节配图、图片管道、WebDAV、批量正文与 AI sidecar 都有对应的集成测试。
 - `agent_sidecar_flow` 使用 Node 假 sidecar，机器上需要有 Node。
+- `tts_flow` 使用 Python 假 worker 跑角色表→章节→WAV 全路由，不访问真实模型；生产 worker 的真实模型冒烟另行执行。
 - 默认忽略的用例会访问真实网络（在线书源），无网或受限环境中失败属预期行为。
 - `tests/e2e/` 的 Playwright 用例零配置可跑（globalSetup 自起临时后端，见「常用命令」）。
 - sidecar 使用 pytest，含从旧前端实现移植的领域规则用例与编排用例。

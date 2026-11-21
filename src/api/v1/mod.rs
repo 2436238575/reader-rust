@@ -49,6 +49,7 @@ mod source_proxy;
 mod source_tasks;
 mod sources;
 mod tasks;
+mod tts;
 mod userdata;
 mod webdav;
 
@@ -78,6 +79,7 @@ pub fn router(
         .merge(reviews::router())
         .merge(chapter_edits::router())
         .merge(tasks::router())
+        .merge(tts::router())
         .merge(source_candidates::router())
         .merge(source_tasks::router())
         .merge(source_actions::router())
@@ -461,6 +463,11 @@ pub fn openapi_yaml() -> String {
         ai::cancel_agent_task,
         ai::proxy,
         ai::proxy_image,
+        tts::start_cast,
+        tts::get_cast,
+        tts::start_chapter,
+        tts::get_chapter,
+        tts::get_audio,
         images::get_image,
         images::resolve_image,
         books::list_chapters,
@@ -577,6 +584,13 @@ pub fn openapi_yaml() -> String {
         crate::model::ai_proxy::AiProxyRequest,
         crate::model::ai_proxy::AiProxyImageRequest,
         crate::model::ai_model::AiModelKind,
+        tts::TtsCastRequest,
+        tts::TtsChapterRequest,
+        tts::TtsCastManifest,
+        tts::TtsChapterManifest,
+        tts::TtsCharacter,
+        tts::TtsCharacterSource,
+        tts::TtsGate,
         Problem,
         ErrorCode,
         crate::api::problem::FieldIssue,
@@ -715,6 +729,7 @@ pub fn openapi_yaml() -> String {
         (name = "books", description = "书籍与章节"),
         (name = "images", description = "图片管道（取图、宽度派生与 webp 协商）"),
         (name = "ai", description = "AI 资料、编排任务与模型代理"),
+        (name = "tts", description = "多发音人角色表与 direct-design 章节合成"),
         (name = "tasks", description = "任务、搜索与 SSE 事件流"),
         (name = "files", description = "服务器文件浏览与备份恢复"),
     ),

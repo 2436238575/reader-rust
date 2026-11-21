@@ -86,6 +86,7 @@ http://localhost:8080/v1
 - [章节内容](./chapter) - 获取章节列表和正文、缓存与进度、图片管道（`/v1/images/<id>?w=` 与 `/v1/images:resolve`，支持按宽度缩放与 `Accept` 头的 webp 协商；legacy `/reader3/image`、`/reader3/cover` 过渡期保留）
 - [缓存管理](./cache) - 缓存清理与占用统计
 - [账号](./user) - 登录、会话与用户数据
+- [AI 与多发音人 TTS](./ai) - AI 资料、模型代理、角色表与 direct-design 章节音频
 
 ## 认证
 

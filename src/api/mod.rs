@@ -15,7 +15,7 @@ use crate::service::{
     chapter_content_service::ChapterContentService, image_service::ImageService,
     json_document_service::JsonDocumentService, local_epub_book::LocalEpubBookService,
     local_txt_book::LocalTxtBookService, read_stats_service::ReadStatsService,
-    user_service::UserService,
+    tts_service::TtsService, user_service::UserService,
 };
 use std::sync::Arc;
 
@@ -45,6 +45,7 @@ pub struct AppState {
     pub ai_book_service: Arc<AiBookService>,
     pub ai_model_service: Arc<AiModelService>,
     pub agent_sidecar_service: Arc<AgentSidecarService>,
+    pub tts_service: Arc<TtsService>,
     /// 任务注册表（P2）：单进程内存，进程重启丢任务
     pub task_service: Arc<crate::service::task_service::TaskService>,
     /// SSE 一次性票据（`?ticket=`，非浏览器客户端/导出用）

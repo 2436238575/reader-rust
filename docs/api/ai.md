@@ -133,6 +133,33 @@ DELETE /v1/books/{bookId}/agent-task
 > 任务结果不设独立端点：完成后前端用 `GET /v1/books/{bookId}/ai-memory`
 > 重拉资料。失败原因在 `TaskView.error.detail`（同时写进资料的 `lastError`）。
 
+## 多发音人 TTS（direct design）
+
+Rust 负责正文导出、任务、存储与音频读取，`sidecar/tts_worker` 复用已验证的选角、归属、切分与 MiMo 合成算法。角色表和章节结果按「用户 + 书籍」持久化在 `STORAGE_DIR/tts/`，服务重启后仍可读取；任务状态仍遵循通用 `/v1/tasks` 的内存生命周期。
+
+### 生成与读取角色表
+
+```text
+POST /v1/books/{bookId}/tts/cast
+GET  /v1/books/{bookId}/tts/cast
+```
+
+POST body：`{"top":30,"minTurns":12,"refresh":false}`。返回 202 `TaskView`，`kind=tts-cast`；支持 `Idempotency-Key`。worker 成功后 GET 返回带 `castVersion`、角色稳定 ID、`voiceDescription`、`performanceHints`、`evidenceConfidence` 和 `descriptionVersion` 的角色表。门禁失败、正文为空或导出超限时任务失败，旧角色表保持可用。
+
+### 合成与读取单章
+
+```text
+POST /v1/books/{bookId}/tts/chapters/{chapterIndex}
+GET  /v1/books/{bookId}/tts/chapters/{chapterIndex}
+GET  /v1/books/{bookId}/tts/chapters/{chapterIndex}/audio
+```
+
+POST body：`{"refresh":false}`；尚未生成角色表返回 409，章节不存在返回 404。任务 `kind=tts-chapter`，阶段依次是正文导出、简单文本模型归属、新增角色补全、MiMo direct design 与拼接。GET manifest 返回 `castVersion`、`spans`、音频时长/字节、缓存命中数及 `audioUrl`；音频接口流式返回 `audio/wav`。
+
+通用 `GET /v1/tasks/{id}`、SSE 与 `DELETE /v1/tasks/{id}` 均可使用，成功任务的 `resultHref` 指向角色表或章节 manifest。每本书同时只允许一个 TTS 任务；取消和超时会终止 worker 子进程。
+
+当前边界：整本选角导出上限 64MB / 10000 章，单章任务导出上一章与当前章；结果文件和共享缓存暂不提供自动清理接口。配置见 [配置 · 多发音人 TTS](../guide/configuration.md)。
+
 ## AI 模型代理
 
 ### 通用代理

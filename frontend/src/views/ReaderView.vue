@@ -30,10 +30,7 @@
             @jump-chapter="jumpFromCatalog"
             @jump-bookmark="jumpToBookmark"
           />
-          <ReadSettings
-            v-else-if="store.activePanel === 'settings'"
-            @view-diff="openDiffPanel"
-          />
+          <ReadSettings v-else-if="store.activePanel === 'settings'" @view-diff="openDiffPanel" />
           <ReaderBookshelf v-else-if="store.activePanel === 'bookshelf'" />
           <ReaderSource v-else-if="store.activePanel === 'source'" />
           <ReplaceRuleManager v-else-if="store.activePanel === 'rule'" />
@@ -52,8 +49,8 @@
     />
     <ReaderToolbar
       v-if="!isMobile"
-      :is-speaking="store.isSpeaking"
-      :is-paused="store.isPaused"
+      :is-speaking="ttsSpeaking"
+      :is-paused="ttsPaused"
       @search="toggleSearch"
       @info="openInfo"
       @tts="handleTTS"
@@ -81,6 +78,7 @@
     />
 
     <ReaderTtsPanel
+      v-if="store.speechConfig.provider !== 'multi'"
       :show="showTTSPanel"
       :theme="chromeTheme"
       :chapter-title="store.currentChapter?.title"
@@ -101,6 +99,7 @@
       :stop-after-minutes="store.speechConfig.stopAfterMinutes"
       :timer-text="speechTimerText"
       @close="closeTTSPanel"
+      @provider-change="changeSpeechProvider"
       @prev="speechPrev"
       @toggle-play="toggleSpeechFromPanel"
       @stop="handleStopTTS"
@@ -110,6 +109,25 @@
       @rate-change="adjustSpeechRate"
       @pitch-change="adjustSpeechPitch"
       @timer-change="setSpeechTimer"
+    />
+
+    <MultiSpeakerTtsPanel
+      v-if="store.speechConfig.provider === 'multi'"
+      ref="multiSpeakerPanel"
+      :show="showTTSPanel"
+      :theme="chromeTheme"
+      :book-id="store.book?.bookId || ''"
+      :chapter-index="store.currentIndex"
+      :chapter-title="store.currentChapter?.title || '当前章节'"
+      :has-prev="store.hasPrev"
+      :has-next="store.hasNext"
+      :rate="store.speechConfig.speechRate"
+      @close="closeTTSPanel"
+      @provider-change="changeSpeechProvider"
+      @prev-chapter="prevChapter"
+      @next-chapter="nextChapter"
+      @rate-change="store.setSpeechRate"
+      @playback-change="onMultiPlaybackChange"
     />
 
     <CommentPanel
@@ -216,7 +234,13 @@
             <div v-if="store.currentChapter?.title" class="chapter-title">
               {{ store.currentChapter.title }}
             </div>
-            <SkeletonBlock v-else width="38%" height="24px" radius="6px" class="chapter-title-skeleton" />
+            <SkeletonBlock
+              v-else
+              width="38%"
+              height="24px"
+              radius="6px"
+              class="chapter-title-skeleton"
+            />
 
             <div
               ref="chapterTextRef"
@@ -504,7 +528,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent } from 'vue'
+import {
+  ref,
+  shallowRef,
+  computed,
+  watch,
+  onMounted,
+  onUnmounted,
+  nextTick,
+  defineAsyncComponent,
+  useTemplateRef,
+} from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter, type LocationQuery } from 'vue-router'
 import { useReaderStore } from '../stores/reader'
 import { useReaderConfigStore } from '../stores/readerConfig'
@@ -562,6 +596,7 @@ import { useCommentPanelGlue } from '../composables/useCommentPanelGlue'
 import { useOverlayHistory } from '../composables/useOverlayHistory'
 import { useReaderKeyboard } from '../composables/useReaderKeyboard'
 import { useReaderTtsControls } from '../composables/useReaderTtsControls'
+import type { SpeechProvider } from '../composables/useReaderTts'
 import { useBookInfoModal } from '../composables/useBookInfoModal'
 import {
   useReadingPosition,
@@ -583,6 +618,9 @@ const KeywordHighlightManager = defineAsyncComponent(
 const CacheManager = defineAsyncComponent(() => import('../components/reader/CacheManager.vue'))
 const BookDetailModal = defineAsyncComponent(() => import('../components/BookDetailModal.vue'))
 const ReaderTtsPanel = defineAsyncComponent(() => import('../components/reader/ReaderTtsPanel.vue'))
+const MultiSpeakerTtsPanel = defineAsyncComponent(
+  () => import('../components/reader/MultiSpeakerTtsPanel.vue')
+)
 const ReaderSearchPanel = defineAsyncComponent(
   () => import('../components/reader/ReaderSearchPanel.vue')
 )
@@ -1149,7 +1187,11 @@ const previewImage = ref('')
  * 连续滚动模式下只有当前章该插配图，前后预加载的章节不插。
  */
 function renderChapterHtml(rawText: string, chapterIndex?: number) {
-  const html = formatChapterHtml(configStore.processContentForDisplay(rawText || ''), false, chapterIndex)
+  const html = formatChapterHtml(
+    configStore.processContentForDisplay(rawText || ''),
+    false,
+    chapterIndex
+  )
   if (chapterIndex === undefined) return html
   const images = chapterIndex === store.currentIndex ? chapterImageMap.value : null
   if (!images?.size) return html
@@ -1514,7 +1556,7 @@ const {
   showTTSPanel,
   ttsPanelDismissed,
   speechTimerText,
-  handleTTS,
+  handleTTS: handleLegacyTTS,
   closeTTSPanel,
   toggleSpeechFromPanel,
   handleStopTTS,
@@ -1528,6 +1570,42 @@ const {
   cancelSpeechTransition,
   restartSpeechFromCurrentParagraph,
 })
+
+const multiSpeakerPanel = useTemplateRef<{
+  togglePlayback: () => void
+  stopPlayback: () => void
+} | null>('multiSpeakerPanel')
+const multiTtsPlaying = shallowRef(false)
+const multiTtsPaused = shallowRef(false)
+const ttsSpeaking = computed(() => store.isSpeaking || multiTtsPlaying.value)
+const ttsPaused = computed(() => store.isPaused || multiTtsPaused.value)
+
+function onMultiPlaybackChange(playing: boolean, paused: boolean) {
+  multiTtsPlaying.value = playing
+  multiTtsPaused.value = paused
+}
+
+function changeSpeechProvider(provider: SpeechProvider) {
+  if (provider === store.speechConfig.provider) return
+  if (provider !== 'multi') multiSpeakerPanel.value?.stopPlayback()
+  store.setSpeechProvider(provider)
+  multiTtsPlaying.value = false
+  multiTtsPaused.value = false
+  ttsPanelDismissed.value = false
+  showTTSPanel.value = true
+}
+
+function handleTTS() {
+  if (store.speechConfig.provider === 'multi') {
+    ttsPanelDismissed.value = false
+    showTTSPanel.value = true
+    if (multiTtsPlaying.value || multiTtsPaused.value) {
+      multiSpeakerPanel.value?.togglePlayback()
+    }
+    return
+  }
+  handleLegacyTTS()
+}
 
 // 覆盖层历史栈：面板打开压入同 URL 历史标记，返回键只关最上层面板
 // （panels 顺序即 ESC/返回键的关闭优先级）

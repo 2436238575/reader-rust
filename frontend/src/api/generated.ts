@@ -634,6 +634,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/books/{bookId}/tts/cast": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getTtsCast"];
+        put?: never;
+        post: operations["startTtsCast"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/books/{bookId}/tts/chapters/{chapterIndex}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getTtsChapter"];
+        put?: never;
+        post: operations["startTtsChapter"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/books/{bookId}/tts/chapters/{chapterIndex}/audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getTtsChapterAudio"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/cache": {
         parameters: {
             query?: never;
@@ -3629,7 +3677,7 @@ export interface components {
             items: components["schemas"]["SearchBook"][];
         };
         /** @enum {string} */
-        TaskKind: "search" | "explore" | "source-test" | "source-import" | "prefetch-cache" | "chapter-import" | "ai-generate" | "ai-chat";
+        TaskKind: "search" | "explore" | "source-test" | "source-import" | "prefetch-cache" | "chapter-import" | "ai-generate" | "ai-chat" | "tts-cast" | "tts-chapter";
         /** @description 任务列表（`GET /v1/tasks`）。 */
         TaskPage: {
             items: components["schemas"]["TaskView"][];
@@ -3716,6 +3764,86 @@ export interface components {
              * @default null
              */
             wordCount: string | null;
+        };
+        TtsCastManifest: {
+            castVersion?: string | null;
+            /** Format: int32 */
+            characterCount: number;
+            characters: components["schemas"]["TtsCharacter"][];
+            gate: components["schemas"]["TtsGate"];
+            model?: string | null;
+            operation: string;
+        };
+        TtsCastRequest: {
+            /**
+             * Format: int32
+             * @default 12
+             */
+            minTurns: number;
+            /** @default false */
+            refresh: boolean;
+            /**
+             * Format: int32
+             * @default 30
+             */
+            top: number;
+        };
+        TtsChapterManifest: {
+            /** Format: int64 */
+            audioBytes: number;
+            /** Format: int32 */
+            audioCacheHits: number;
+            /** Format: double */
+            audioDurationSecs: number;
+            audioFile?: string | null;
+            audioPath?: string | null;
+            audioUrl?: string | null;
+            bookId?: string | null;
+            castFile?: string | null;
+            castVersion?: string | null;
+            /** Format: int32 */
+            chapterIndex: number;
+            /** Format: int64 */
+            createdAt: number;
+            model?: string | null;
+            operation: string;
+            planFile?: string | null;
+            /** Format: int32 */
+            spans: number;
+        };
+        TtsChapterRequest: {
+            /** @default false */
+            refresh: boolean;
+        };
+        TtsCharacter: {
+            age: string;
+            aliases: string[];
+            /** Format: int32 */
+            chapterCount: number;
+            descriptionVersion: string;
+            evidenceConfidence: string;
+            /** Format: int64 */
+            first: number;
+            gender: string;
+            id: string;
+            /** Format: int64 */
+            last: number;
+            name: string;
+            performanceHints: string[];
+            personality: string;
+            sources: components["schemas"]["TtsCharacterSource"][];
+            /** Format: int32 */
+            turns: number;
+            voiceDescription: string;
+        };
+        TtsCharacterSource: {
+            /** Format: int64 */
+            index: number;
+            quote: string;
+        };
+        TtsGate: {
+            issues: string[];
+            status: string;
         };
         UserdataBatchDoc: {
             name: string;
@@ -5994,6 +6122,182 @@ export interface operations {
             };
             /** @description lastIndex/concurrentCount 越界 */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getTtsCast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bookId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    startTtsCast: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                bookId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TtsCastRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskView"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getTtsChapter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bookId: string;
+                chapterIndex: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    startTtsChapter: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                bookId: string;
+                chapterIndex: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TtsChapterRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getTtsChapterAudio: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bookId: string;
+                chapterIndex: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "audio/wav": unknown;
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

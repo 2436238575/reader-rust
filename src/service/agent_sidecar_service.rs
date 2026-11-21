@@ -152,7 +152,7 @@ where
 /// `PYTHONIOENCODING` / `PYTHONUTF8` 未显式配置时强制 utf-8：sidecar 的
 /// stdio NDJSON 是 UTF-8，Windows 上 Python 对管道默认用 ANSI 代码页，
 /// 不兜底的话中文帧会整体变成非法 UTF-8 而被逐行丢弃。
-fn sidecar_env_allowlist() -> Vec<(String, String)> {
+pub(crate) fn sidecar_env_allowlist() -> Vec<(String, String)> {
     let mut vars: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.to_str()?.to_string(), value.to_str()?.to_string())))
         .filter(|(name, _)| is_allowed_env_key(name))
@@ -1107,7 +1107,7 @@ impl AgentSidecarService {
     }
 
     /// 目录：本地书走本地索引，在线书走带缓存目录。
-    async fn load_chapter_list(
+    pub(crate) async fn load_chapter_list(
         &self,
         user_ns: &str,
         book: &Book,
@@ -1669,7 +1669,7 @@ async fn uv_in_path() -> bool {
 }
 
 /// 按空白切分命令，支持双引号包裹含空格的路径。
-fn split_command(command: &str) -> Option<(String, Vec<String>)> {
+pub(crate) fn split_command(command: &str) -> Option<(String, Vec<String>)> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return None;
@@ -1719,7 +1719,7 @@ async fn handshake_failed(stderr_tail: &StderrTail, reason: &str) -> AppError {
 }
 
 /// `sidecar/.venv` 里的解释器路径（存在才返回 Some）。
-fn venv_python(sidecar_dir: &std::path::Path) -> Option<PathBuf> {
+pub(crate) fn venv_python(sidecar_dir: &std::path::Path) -> Option<PathBuf> {
     #[cfg(windows)]
     let candidate = sidecar_dir.join(".venv").join("Scripts").join("python.exe");
     #[cfg(not(windows))]
@@ -1727,7 +1727,7 @@ fn venv_python(sidecar_dir: &std::path::Path) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-fn resolve_sidecar_dir() -> PathBuf {
+pub(crate) fn resolve_sidecar_dir() -> PathBuf {
     // 必须返回绝对路径：spawn 时 current_dir 就是 sidecar/，`uv --project` 等参数
     // 若拿到相对路径会被双重相对（sidecar/sidecar）而找不到目录
     let candidates: Vec<PathBuf> = {

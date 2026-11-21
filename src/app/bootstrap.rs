@@ -292,6 +292,19 @@ pub async fn build_state(cfg: AppConfig) -> anyhow::Result<AppState> {
     });
 
     let task_outbound = cfg.task_outbound_concurrency as usize;
+    let task_service = Arc::new(
+        crate::service::task_service::TaskService::new().with_outbound_limit(task_outbound),
+    );
+    let tts_service = Arc::new(crate::service::tts_service::TtsService::new(
+        book_service.clone(),
+        book_source_service.clone(),
+        local_txt_book_service.clone(),
+        local_epub_book_service.clone(),
+        agent_sidecar_service.clone(),
+        ai_model_service.clone(),
+        task_service.clone(),
+        &cfg.storage_dir,
+    ));
     let bookmark_repo = db::repo::BookmarkRepo::new(pool.clone());
     let replace_rule_repo = db::repo::ReplaceRuleRepo::new(pool.clone());
     let webdav_backup_service = Arc::new(
@@ -325,9 +338,8 @@ pub async fn build_state(cfg: AppConfig) -> anyhow::Result<AppState> {
         ai_book_service,
         ai_model_service,
         agent_sidecar_service,
-        task_service: Arc::new(
-            crate::service::task_service::TaskService::new().with_outbound_limit(task_outbound),
-        ),
+        tts_service,
+        task_service,
         sse_ticket_service: Arc::new(crate::service::sse_ticket_service::SseTicketService::new()),
         webdav_backup_service,
     })

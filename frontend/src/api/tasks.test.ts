@@ -62,9 +62,7 @@ class FakeEventSource {
   })
 
   emit(type: string, data?: unknown, named = true) {
-    const event = named
-      ? new MessageEvent(type, { data: JSON.stringify(data) })
-      : new Event(type)
+    const event = named ? new MessageEvent(type, { data: JSON.stringify(data) }) : new Event(type)
     for (const listener of this.listeners.get(type) ?? []) listener(event)
   }
 }
@@ -153,9 +151,7 @@ describe('tasks API（v1 任务模型）', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 0))
 
-    expect(onProgress).toHaveBeenCalledWith(
-      expect.objectContaining({ done: 1, total: 2 })
-    )
+    expect(onProgress).toHaveBeenCalledWith(expect.objectContaining({ done: 1, total: 2 }))
     expect(onItem).toHaveBeenCalledWith([{ bookId: 'book_1' }], expect.anything())
     expect(onDone).toHaveBeenCalledWith('succeeded', expect.objectContaining({ total: 1 }))
     expect(source.closed).toBe(true)
@@ -190,6 +186,26 @@ describe('tasks API（v1 任务模型）', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('cancelOnClose=false 只断开事件流，不取消后台任务', () => {
+    const handle = runTask(task, { cancelOnClose: false })
+    handle.close()
+    expect(deleteMock).not.toHaveBeenCalled()
+    expect(FakeEventSource.instances[0].closed).toBe(true)
+  })
+
+  it('done 按书籍资源 resultHref 拉取，不误打通用结果端点', async () => {
+    getMock.mockResolvedValue({ data: { chapterIndex: 0, spans: 3 } })
+    const onDone = vi.fn()
+    runTask(task, { onDone })
+    FakeEventSource.instances[0].emit('done', {
+      state: 'succeeded',
+      resultHref: '/reader/v1/books/book_1/tts/chapters/0',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(getMock).toHaveBeenCalledWith('/books/book_1/tts/chapters/0', { baseURL: API_V1_BASE })
+    expect(onDone).toHaveBeenCalledWith('succeeded', expect.objectContaining({ spans: 3 }))
   })
 
   it('createSourceTestTask 用 src_ id 建任务，结果映射回旧 UI 形状', async () => {

@@ -5,6 +5,21 @@
       class="tts-controls"
       :style="{ background: theme.popup, color: theme.fontColor }"
     >
+      <div class="tts-provider-switch" aria-label="朗读模式">
+        <button
+          :class="{ active: provider === 'system' }"
+          @click="$emit('provider-change', 'system')"
+        >
+          系统语音
+        </button>
+        <button
+          :class="{ active: provider === 'openai' }"
+          @click="$emit('provider-change', 'openai')"
+        >
+          OpenAI Speech
+        </button>
+        <button @click="$emit('provider-change', 'multi')">多发音人</button>
+      </div>
       <div class="tts-head">
         <div class="tts-info">
           <div>正在朗读: {{ chapterTitle }}</div>
@@ -116,6 +131,7 @@ defineProps<{
 
 defineEmits<{
   close: []
+  'provider-change': [value: 'system' | 'openai' | 'multi']
   prev: []
   'toggle-play': []
   stop: []
@@ -145,6 +161,30 @@ defineEmits<{
   gap: 12px;
   z-index: 30;
   box-sizing: border-box;
+}
+
+.tts-provider-switch {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.tts-provider-switch button {
+  min-height: 34px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.tts-provider-switch button.active {
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
 }
 
 .tts-head {

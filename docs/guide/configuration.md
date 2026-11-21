@@ -104,6 +104,25 @@ AI资料/AI 地图/听书 TTS 可以使用「后端」模型：请求经 `/v1/ai
 未知值启动时告警并回落 `openai`；该协议只作用于服务端配置的 speech 请求，
 客户端自带端点时按其所选路径原样转发。
 
+### 多发音人 TTS（Python tts_worker）
+
+多发音人模式使用 Rust 后台任务 + `sidecar/tts_worker`。两套相互独立的 OpenAI 兼容文字模型分别承担简单归属与复杂选角，角色音频使用 MiMo direct design；普通单音色 AI 代理仍沿用上面的 `AI_SPEECH_*` 配置。项目不预设文字模型厂商或模型名。
+
+| 变量 | 默认值 | 说明 |
+| ---- | ------ | ---- |
+| `TTS_ENABLED` | `true` | 是否允许多发音人任务 |
+| `TTS_TEXT_SIMPLE_BASE_URL` / `API_KEY` / `MODEL` | 无 | 简单任务：逐章发音人、`tone` 与 `style`；三项必须完整配置 |
+| `TTS_TEXT_COMPLEX_BASE_URL` / `API_KEY` / `MODEL` | 无 | 复杂任务：书级角色表与新增角色；三项必须完整配置 |
+| `TTS_WORKER_COMMAND` | `python -m tts_worker` | worker 命令；存在 `sidecar/.venv` 时默认优先使用其中 Python |
+| `TTS_WORKER_TIMEOUT_SECS` | `7200` | 整任务看门狗；取消/超时终止子进程 |
+| `TTS_ROLLOUT_ENABLED` | `false` | 完整模型 I/O 留档开关 |
+
+两套文字模型的 baseUrl 和 key 不复用。密钥只经 worker stdin 下发，不进命令行或留档文件。同时需要 `AI_SPEECH_ENABLED=true`、MiMo 的 `AI_SPEECH_BASE_URL/API_KEY`，并显式设 `AI_SPEECH_PROTOCOL=mimo_chat`。私网文字模型网关仍需 `ALLOW_PRIVATE_NETWORK=true` 或对应白名单。
+
+开启 `TTS_ROLLOUT_ENABLED` 后，每次实际模型调用在 `STORAGE_DIR/rollout/` 写一份 `.json`，包含完整请求 JSON、原始响应文字、模型、端点、时间与错误；认证头不保存。MiMo 响应含完整音频 base64，长书会快速占用磁盘，默认关闭且需自行清理。本地缓存命中没有模型 I/O，不重复留档。
+
+结果保存在 `STORAGE_DIR/tts/<用户>/<书>/`，文字响应与 WAV 共享缓存位于其 `cache/` 子目录。整本导出限制为 64MB / 10000 章；当前版本不自动清理任务产物、共享缓存与 rollout。worker 只使用 Python 标准库，部署时随现有 `sidecar/` 一起发布即可。
+
 ### AI 资料编排（Python sidecar）
 
 AI 资料的使用建议、剧情摘要、人物/关系/地点与世界观的生成循环运行在**后端拉起的

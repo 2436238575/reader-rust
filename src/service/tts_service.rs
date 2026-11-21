@@ -1,0 +1,988 @@
+//! 多发音人 TTS：Rust 管任务/正文/存储，Python worker 管文本算法与模型调用。
+//!
+//! 首个垂直切片采用文件持久化：角色表、章节 manifest 与 WAV 重启后仍可读取；
+//! 任务注册表沿用 TaskService 的进程内生命周期。每本书同时只跑一个 TTS 任务。
+
+use crate::{
+    api::problem::{ErrorCode, Problem},
+    model::{ai_model::AiSpeechModelConfig, book::Book, book_chapter::BookChapter},
+    service::{
+        agent_sidecar_service::{
+            resolve_sidecar_dir, sidecar_env_allowlist, split_command, venv_python,
+            AgentSidecarService,
+        },
+        ai_model_service::AiModelService,
+        book_service::BookService,
+        book_source_service::BookSourceService,
+        local_epub_book::{is_local_epub_origin, is_local_epub_url, LocalEpubBookService},
+        local_txt_book::{is_local_txt_origin, is_local_txt_url, LocalTxtBookService},
+        task_service::{TaskKind, TaskProgress, TaskService, TaskState, TaskView},
+    },
+    util::{safe_path::resolve_within, text::repair_encoded_url, time::now_ts},
+};
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+    time::timeout,
+};
+
+const PROTOCOL_VERSION: u32 = 1;
+const DEFAULT_COMMAND: &str = "python -m tts_worker";
+const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_EXPORT_CHAPTERS: usize = 10_000;
+const MAX_NDJSON_LINE_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone)]
+struct TextModelSettings {
+    base_url: String,
+    api_key: String,
+    model: String,
+}
+
+#[derive(Clone)]
+struct Settings {
+    enabled: bool,
+    command: String,
+    timeout: Duration,
+    simple_text: TextModelSettings,
+    complex_text: TextModelSettings,
+    rollout_enabled: bool,
+    allow_private: bool,
+}
+
+impl Settings {
+    fn from_env() -> Self {
+        fn flag(key: &str) -> bool {
+            std::env::var(key).is_ok_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+        }
+        fn text(key: &str, default: &str) -> String {
+            std::env::var(key)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| default.to_string())
+        }
+        let timeout_secs = std::env::var("TTS_WORKER_TIMEOUT_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(7200);
+        let profile = |name: &str| TextModelSettings {
+            base_url: text(&format!("TTS_TEXT_{name}_BASE_URL"), "")
+                .trim_end_matches('/')
+                .to_string(),
+            api_key: text(&format!("TTS_TEXT_{name}_API_KEY"), ""),
+            model: text(&format!("TTS_TEXT_{name}_MODEL"), ""),
+        };
+        let simple_text = profile("SIMPLE");
+        let complex_text = profile("COMPLEX");
+        Self {
+            enabled: !std::env::var("TTS_ENABLED").is_ok_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off"
+                )
+            }),
+            command: text("TTS_WORKER_COMMAND", DEFAULT_COMMAND),
+            timeout: Duration::from_secs(timeout_secs),
+            simple_text,
+            complex_text,
+            rollout_enabled: flag("TTS_ROLLOUT_ENABLED"),
+            // worker 只访问服务端显式配置的两个固定端点且不跟随重定向；白名单模式
+            // 也允许私网，但实际可访问主机仍由本服务的端点配置决定。
+            allow_private: flag("ALLOW_PRIVATE_NETWORK")
+                || !text("PRIVATE_NETWORK_WHITELIST", "").is_empty(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct TtsService {
+    book_service: Arc<BookService>,
+    book_source_service: Arc<BookSourceService>,
+    local_txt: Arc<LocalTxtBookService>,
+    local_epub: Arc<LocalEpubBookService>,
+    agent_sidecar: Arc<AgentSidecarService>,
+    ai_models: Arc<AiModelService>,
+    tasks: Arc<TaskService>,
+    settings: Settings,
+    root: PathBuf,
+    sidecar_dir: PathBuf,
+    active_books: Arc<Mutex<HashSet<String>>>,
+}
+
+struct BookReservation {
+    active: Arc<Mutex<HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for BookReservation {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
+}
+
+struct JobGuard {
+    tasks: Arc<TaskService>,
+    id: String,
+    _reservation: BookReservation,
+    done: bool,
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        if !self.done {
+            self.tasks.finish(
+                &self.id,
+                TaskState::Failed,
+                Some(Problem::new(ErrorCode::Internal).detail("TTS 工作器异常退出")),
+            );
+        }
+    }
+}
+
+#[derive(Clone)]
+enum JobKind {
+    Cast {
+        top: u32,
+        min_turns: u32,
+        refresh: bool,
+    },
+    Chapter {
+        chapter_index: usize,
+        chapters: Vec<BookChapter>,
+        refresh: bool,
+    },
+}
+
+impl TtsService {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        book_service: Arc<BookService>,
+        book_source_service: Arc<BookSourceService>,
+        local_txt: Arc<LocalTxtBookService>,
+        local_epub: Arc<LocalEpubBookService>,
+        agent_sidecar: Arc<AgentSidecarService>,
+        ai_models: Arc<AiModelService>,
+        tasks: Arc<TaskService>,
+        storage_dir: &str,
+    ) -> Self {
+        Self {
+            book_service,
+            book_source_service,
+            local_txt,
+            local_epub,
+            agent_sidecar,
+            ai_models,
+            tasks,
+            settings: Settings::from_env(),
+            root: absolute_root(storage_dir),
+            sidecar_dir: resolve_sidecar_dir(),
+            active_books: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    pub async fn start_cast(
+        &self,
+        user_ns: &str,
+        book_id: &str,
+        top: u32,
+        min_turns: u32,
+        refresh: bool,
+        idempotency_key: Option<&str>,
+    ) -> Result<TaskView, Problem> {
+        self.ensure_ready().await?;
+        let book = self.load_book(user_ns, book_id).await?;
+        self.start(
+            user_ns,
+            book,
+            JobKind::Cast {
+                top,
+                min_turns,
+                refresh,
+            },
+            idempotency_key,
+        )
+    }
+
+    pub async fn start_chapter(
+        &self,
+        user_ns: &str,
+        book_id: &str,
+        chapter_index: usize,
+        refresh: bool,
+        idempotency_key: Option<&str>,
+    ) -> Result<TaskView, Problem> {
+        self.ensure_ready().await?;
+        let book = self.load_book(user_ns, book_id).await?;
+        if !self.cast_path(user_ns, book_id)?.is_file() {
+            return Err(Problem::new(ErrorCode::Conflict).detail("请先生成书级角色表"));
+        }
+        let chapters = self
+            .agent_sidecar
+            .load_chapter_list(user_ns, &book)
+            .await
+            .map_err(Problem::from)?;
+        if chapters.is_empty() || chapter_index >= chapters.len() {
+            return Err(Problem::new(ErrorCode::ChapterNotFound).detail("章节不存在"));
+        }
+        self.start(
+            user_ns,
+            book,
+            JobKind::Chapter {
+                chapter_index,
+                chapters,
+                refresh,
+            },
+            idempotency_key,
+        )
+    }
+
+    fn start(
+        &self,
+        user_ns: &str,
+        book: Book,
+        kind: JobKind,
+        idempotency_key: Option<&str>,
+    ) -> Result<TaskView, Problem> {
+        if let Some(key) = idempotency_key {
+            if let Some(task) = self.tasks.find_idempotent(user_ns, key) {
+                return Ok(task);
+            }
+        }
+        let book_id = book.book_id.clone().unwrap_or_default();
+        let reservation = self.reserve(user_ns, &book_id)?;
+        let task_kind = match kind {
+            JobKind::Cast { .. } => TaskKind::TtsCast,
+            JobKind::Chapter { .. } => TaskKind::TtsChapter,
+        };
+        let mut progress = TaskProgress::new(
+            1,
+            if matches!(kind, JobKind::Cast { .. }) {
+                "book"
+            } else {
+                "chapter"
+            },
+        );
+        progress.subject_id = Some(book_id.clone());
+        progress.phase = Some("queued".to_string());
+        let (task, replayed) =
+            self.tasks
+                .create_with_idempotency(user_ns, task_kind, progress, idempotency_key)?;
+        if replayed {
+            return Ok(task);
+        }
+        let service = Arc::new(self.clone());
+        let task_id = task.id.clone();
+        let ns = user_ns.to_string();
+        let join = tokio::spawn(async move {
+            service.run_task(task_id, ns, book, kind, reservation).await;
+        });
+        self.tasks.register_worker(&task.id, join.abort_handle());
+        Ok(task)
+    }
+
+    fn reserve(&self, user_ns: &str, book_id: &str) -> Result<BookReservation, Problem> {
+        let key = format!("{user_ns}\0{book_id}");
+        let mut active = self.active_books.lock().unwrap_or_else(|e| e.into_inner());
+        if !active.insert(key.clone()) {
+            return Err(
+                Problem::new(ErrorCode::TaskAlreadyRunning).detail("该书已有 TTS 任务进行中")
+            );
+        }
+        Ok(BookReservation {
+            active: self.active_books.clone(),
+            key,
+        })
+    }
+
+    async fn ensure_ready(&self) -> Result<AiSpeechModelConfig, Problem> {
+        if !self.settings.enabled {
+            return Err(Problem::new(ErrorCode::ValidationFailed).detail("多发音人 TTS 未启用"));
+        }
+        let speech = self.ai_models.get().await.map_err(Problem::from)?.speech;
+        for (name, model) in [
+            ("SIMPLE", &self.settings.simple_text),
+            ("COMPLEX", &self.settings.complex_text),
+        ] {
+            if model.base_url.is_empty() || model.api_key.is_empty() || model.model.is_empty() {
+                return Err(Problem::new(ErrorCode::ValidationFailed).detail(format!(
+                    "TTS_TEXT_{name}_BASE_URL / API_KEY / MODEL 必须完整配置"
+                )));
+            }
+        }
+        if !speech.enabled || speech.base_url.is_empty() || speech.api_key.is_empty() {
+            return Err(
+                Problem::new(ErrorCode::ValidationFailed).detail("缺少可用的 AI_SPEECH_* 配置")
+            );
+        }
+        if speech.protocol != crate::model::ai_model::AI_SPEECH_PROTOCOL_MIMO_CHAT {
+            return Err(Problem::new(ErrorCode::ValidationFailed)
+                .detail("多发音人 TTS 需要 AI_SPEECH_PROTOCOL=mimo_chat"));
+        }
+        for endpoint in [
+            &self.settings.simple_text.base_url,
+            &self.settings.complex_text.base_url,
+            &speech.base_url,
+        ] {
+            crate::crawler::url_guard::ensure_outbound_url_str_allowed(endpoint)
+                .await
+                .map_err(|error| Problem::new(ErrorCode::UpstreamBlocked).detail(error))?;
+        }
+        Ok(speech)
+    }
+
+    async fn run_task(
+        self: Arc<Self>,
+        task_id: String,
+        user_ns: String,
+        book: Book,
+        kind: JobKind,
+        reservation: BookReservation,
+    ) {
+        self.tasks.mark_running(&task_id);
+        let Some((cancel, notify)) = self.tasks.cancellation(&task_id) else {
+            return;
+        };
+        let mut guard = JobGuard {
+            tasks: self.tasks.clone(),
+            id: task_id.clone(),
+            _reservation: reservation,
+            done: false,
+        };
+        if cancel.load(Ordering::SeqCst) {
+            self.tasks.finish(&task_id, TaskState::Cancelled, None);
+            guard.done = true;
+            return;
+        }
+        let execution = self.execute(&task_id, &user_ns, &book, kind.clone(), &cancel);
+        let outcome = tokio::select! {
+            _ = notify.notified() => {
+                self.tasks.finish(&task_id, TaskState::Cancelled, None);
+                guard.done = true;
+                return;
+            }
+            result = timeout(self.settings.timeout, execution) => result,
+        };
+        let result = match outcome {
+            Ok(Ok(value)) => value,
+            Ok(Err(problem)) => {
+                self.tasks
+                    .finish(&task_id, TaskState::Failed, Some(problem));
+                guard.done = true;
+                return;
+            }
+            Err(_) => {
+                self.tasks.finish(
+                    &task_id,
+                    TaskState::Failed,
+                    Some(Problem::new(ErrorCode::ProcessingTimeout).detail("TTS 任务超时")),
+                );
+                guard.done = true;
+                return;
+            }
+        };
+        if cancel.load(Ordering::SeqCst) {
+            self.tasks.finish(&task_id, TaskState::Cancelled, None);
+            guard.done = true;
+            return;
+        }
+        let book_id = book.book_id.as_deref().unwrap_or_default();
+        let href = match kind {
+            JobKind::Cast { .. } => format!("/v1/books/{book_id}/tts/cast"),
+            JobKind::Chapter { chapter_index, .. } => {
+                format!("/v1/books/{book_id}/tts/chapters/{chapter_index}")
+            }
+        };
+        self.tasks.set_result_href(&task_id, href);
+        self.tasks.emit_progress_with_phase(
+            &task_id,
+            1,
+            1,
+            Some("TTS 任务完成".to_string()),
+            Some("done".to_string()),
+        );
+        self.tasks.finish(&task_id, TaskState::Succeeded, None);
+        let _ = result;
+        guard.done = true;
+    }
+
+    async fn execute(
+        &self,
+        task_id: &str,
+        user_ns: &str,
+        book: &Book,
+        kind: JobKind,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Value, Problem> {
+        let book_id = book.book_id.as_deref().unwrap_or_default();
+        let book_root = self.book_root(user_ns, book_id)?;
+        let job_dir = book_root.join("jobs").join(task_id);
+        tokio::fs::create_dir_all(&job_dir)
+            .await
+            .map_err(storage_error)?;
+        let (operation, chapter_index, chapters, refresh, top, min_turns) = match kind {
+            JobKind::Cast {
+                top,
+                min_turns,
+                refresh,
+            } => {
+                let chapters = self
+                    .agent_sidecar
+                    .load_chapter_list(user_ns, book)
+                    .await
+                    .map_err(Problem::from)?;
+                ("cast", None, chapters, refresh, top, min_turns)
+            }
+            JobKind::Chapter {
+                chapter_index,
+                chapters,
+                refresh,
+            } => ("chapter", Some(chapter_index), chapters, refresh, 30, 12),
+        };
+        if chapters.is_empty() || chapters.len() > MAX_EXPORT_CHAPTERS {
+            return Err(
+                Problem::new(ErrorCode::ValidationFailed).detail("章节数量为空或超过 TTS 导出上限")
+            );
+        }
+        self.tasks.emit_progress_with_phase(
+            task_id,
+            0,
+            chapters.len() as u32,
+            Some("导出朗读正文".to_string()),
+            Some("loading".to_string()),
+        );
+        let selected: Vec<BookChapter> = if let Some(index) = chapter_index {
+            let from = index.saturating_sub(1);
+            chapters[from..=index].to_vec()
+        } else {
+            chapters
+        };
+        self.export_text(&job_dir, user_ns, book, &selected, task_id, cancel)
+            .await?;
+        let speech = self.ensure_ready().await?;
+        let cast_path = self
+            .cast_path(user_ns, book_id)?
+            .to_string_lossy()
+            .to_string();
+        let frame = json!({
+            "type": "run",
+            "protocol": PROTOCOL_VERSION,
+            "job": {
+                "operation": operation,
+                "jobDir": job_dir,
+                "bookName": book.name,
+                "bookId": book_id,
+                "chapterIndex": chapter_index,
+                "castPath": cast_path,
+                "top": top,
+                "minTurns": min_turns,
+                "refresh": refresh,
+                "config": {
+                    "textModels": {
+                        "simple": {
+                            "baseUrl": self.settings.simple_text.base_url,
+                            "apiKey": self.settings.simple_text.api_key,
+                            "model": self.settings.simple_text.model,
+                        },
+                        "complex": {
+                            "baseUrl": self.settings.complex_text.base_url,
+                            "apiKey": self.settings.complex_text.api_key,
+                            "model": self.settings.complex_text.model,
+                        },
+                    },
+                    "AI_SPEECH_BASE_URL": speech.base_url,
+                    "AI_SPEECH_API_KEY": speech.api_key,
+                    "AI_SPEECH_MODEL": speech.model,
+                    "TTS_TEXT_CACHE_DIR": self.root.join("cache").join("text"),
+                    "audioCacheDir": self.root.join("cache").join("audio"),
+                    "rolloutEnabled": self.settings.rollout_enabled,
+                    "TTS_ROLLOUT_DIR": self.root.parent().unwrap_or(&self.root).join("rollout"),
+                    "allowPrivate": self.settings.allow_private,
+                }
+            }
+        });
+        let result = self.run_worker(task_id, frame).await?;
+        self.install_result(user_ns, book_id, &job_dir, chapter_index, &result)
+            .await?;
+        Ok(result)
+    }
+
+    async fn export_text(
+        &self,
+        job_dir: &Path,
+        user_ns: &str,
+        book: &Book,
+        chapters: &[BookChapter],
+        task_id: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(), Problem> {
+        let mut output = String::new();
+        for (position, chapter) in chapters.iter().enumerate() {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(Problem::new(ErrorCode::Conflict).detail("任务已取消"));
+            }
+            let content = self.fetch_chapter_content(user_ns, book, chapter).await?;
+            let text = to_plaintext(&content);
+            if text.trim().is_empty() {
+                return Err(Problem::new(ErrorCode::ValidationFailed)
+                    .detail(format!("第 {} 章没有可用正文", chapter.index + 1)));
+            }
+            output.push_str(&format!("第{}章 {}\n", chapter.index + 1, chapter.title));
+            output.push_str(&text);
+            output.push_str("\n\n");
+            if output.len() > MAX_EXPORT_BYTES {
+                return Err(
+                    Problem::new(ErrorCode::PayloadTooLarge).detail("TTS 正文导出超过 64MB")
+                );
+            }
+            self.tasks.emit_progress_with_phase(
+                task_id,
+                (position + 1) as u32,
+                chapters.len() as u32,
+                Some(format!("已导出 {}/{} 章", position + 1, chapters.len())),
+                Some("loading".to_string()),
+            );
+        }
+        tokio::fs::write(job_dir.join("input.txt"), output)
+            .await
+            .map_err(storage_error)
+    }
+
+    async fn run_worker(&self, task_id: &str, frame: Value) -> Result<Value, Problem> {
+        let (mut program, args) = split_command(&self.settings.command).ok_or_else(|| {
+            Problem::new(ErrorCode::ValidationFailed).detail("TTS_WORKER_COMMAND 为空")
+        })?;
+        if self.settings.command == DEFAULT_COMMAND {
+            if let Some(python) = venv_python(&self.sidecar_dir) {
+                program = python.to_string_lossy().to_string();
+            }
+        }
+        let mut command = Command::new(&program);
+        command
+            .args(args)
+            .current_dir(&self.sidecar_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .env_clear();
+        for (key, value) in sidecar_env_allowlist() {
+            command.env(key, value);
+        }
+        #[cfg(windows)]
+        {
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command.spawn().map_err(|error| {
+            Problem::new(ErrorCode::UpstreamFailed).detail(format!("TTS worker 启动失败：{error}"))
+        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| Problem::new(ErrorCode::Internal).detail("worker stdout 不可用"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| Problem::new(ErrorCode::Internal).detail("worker stderr 不可用"))?;
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                tracing::debug!(target: "tts_worker", "{line}");
+            }
+        });
+        let mut lines = BufReader::new(stdout).lines();
+        let ready = timeout(Duration::from_secs(15), lines.next_line())
+            .await
+            .map_err(|_| Problem::new(ErrorCode::ProcessingTimeout).detail("worker 握手超时"))?
+            .map_err(|error| Problem::new(ErrorCode::UpstreamFailed).detail(error.to_string()))?
+            .ok_or_else(|| Problem::new(ErrorCode::UpstreamFailed).detail("worker 提前退出"))?;
+        let ready: Value = serde_json::from_str(&ready)
+            .map_err(|_| Problem::new(ErrorCode::UpstreamFailed).detail("worker 握手帧无效"))?;
+        if ready.get("type").and_then(Value::as_str) != Some("ready")
+            || ready.get("protocol").and_then(Value::as_u64) != Some(PROTOCOL_VERSION as u64)
+        {
+            return Err(Problem::new(ErrorCode::UpstreamFailed).detail("worker 协议不匹配"));
+        }
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| Problem::new(ErrorCode::Internal).detail("worker stdin 不可用"))?;
+        let mut payload = serde_json::to_vec(&frame)
+            .map_err(|error| Problem::new(ErrorCode::Internal).detail(error.to_string()))?;
+        payload.push(b'\n');
+        stdin
+            .write_all(&payload)
+            .await
+            .map_err(|error| Problem::new(ErrorCode::UpstreamFailed).detail(error.to_string()))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|error| Problem::new(ErrorCode::UpstreamFailed).detail(error.to_string()))?;
+        while let Some(line) = lines
+            .next_line()
+            .await
+            .map_err(|error| Problem::new(ErrorCode::UpstreamFailed).detail(error.to_string()))?
+        {
+            if line.len() > MAX_NDJSON_LINE_BYTES {
+                return Err(Problem::new(ErrorCode::UpstreamFailed).detail("worker 返回帧过大"));
+            }
+            let value: Value = serde_json::from_str(&line)
+                .map_err(|_| Problem::new(ErrorCode::UpstreamFailed).detail("worker 返回帧无效"))?;
+            match value.get("type").and_then(Value::as_str) {
+                Some("progress") => {
+                    let done = value.get("done").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let total = value.get("total").and_then(Value::as_u64).unwrap_or(1) as u32;
+                    let message = value
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("处理中")
+                        .to_string();
+                    let phase = value
+                        .get("phase")
+                        .and_then(Value::as_str)
+                        .unwrap_or("working")
+                        .to_string();
+                    self.tasks.emit_progress_with_phase(
+                        task_id,
+                        done,
+                        total,
+                        Some(message),
+                        Some(phase),
+                    );
+                }
+                Some("result") => {
+                    let _ = child.wait().await;
+                    return Ok(value.get("result").cloned().unwrap_or_else(|| json!({})));
+                }
+                Some("error") => {
+                    let message = value
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("worker 执行失败");
+                    return Err(Problem::new(ErrorCode::UpstreamFailed).detail(message.to_string()));
+                }
+                _ => {}
+            }
+        }
+        Err(Problem::new(ErrorCode::UpstreamFailed).detail("TTS worker 意外退出"))
+    }
+
+    async fn install_result(
+        &self,
+        user_ns: &str,
+        book_id: &str,
+        job_dir: &Path,
+        chapter_index: Option<usize>,
+        result: &Value,
+    ) -> Result<(), Problem> {
+        let book_root = self.book_root(user_ns, book_id)?;
+        if let Some(cast_file) = result.get("castFile").and_then(Value::as_str) {
+            let source = Path::new(cast_file);
+            if !source.starts_with(job_dir) {
+                return Err(Problem::new(ErrorCode::Internal).detail("worker 角色表路径越界"));
+            }
+            let cast_dir = book_root.join("cast");
+            tokio::fs::create_dir_all(&cast_dir)
+                .await
+                .map_err(storage_error)?;
+            tokio::fs::copy(source, cast_dir.join("descriptions.json"))
+                .await
+                .map_err(storage_error)?;
+        }
+        if let Some(index) = chapter_index {
+            let audio = Path::new(
+                result
+                    .get("audioFile")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        Problem::new(ErrorCode::Internal).detail("worker 缺少音频路径")
+                    })?,
+            );
+            if !audio.starts_with(&book_root) || !audio.is_file() {
+                return Err(Problem::new(ErrorCode::Internal).detail("worker 音频路径无效"));
+            }
+            let relative = audio
+                .strip_prefix(&book_root)
+                .map_err(|_| Problem::new(ErrorCode::Internal).detail("音频路径越界"))?;
+            let chapter_dir = book_root.join("chapters").join(index.to_string());
+            tokio::fs::create_dir_all(&chapter_dir)
+                .await
+                .map_err(storage_error)?;
+            if let Some(plan) = result.get("planFile").and_then(Value::as_str) {
+                tokio::fs::copy(plan, chapter_dir.join("plan.json"))
+                    .await
+                    .map_err(storage_error)?;
+            }
+            let mut manifest = result.clone();
+            manifest["bookId"] = json!(book_id);
+            manifest["audioPath"] = json!(relative.to_string_lossy().replace('\\', "/"));
+            manifest["audioUrl"] = json!(format!("/v1/books/{book_id}/tts/chapters/{index}/audio"));
+            manifest["createdAt"] = json!(now_ts());
+            manifest["castFile"] = Value::Null;
+            manifest["planFile"] = Value::Null;
+            manifest["audioFile"] = Value::Null;
+            tokio::fs::write(
+                chapter_dir.join("manifest.json"),
+                serde_json::to_vec_pretty(&manifest)
+                    .map_err(|e| Problem::new(ErrorCode::Internal).detail(e.to_string()))?,
+            )
+            .await
+            .map_err(storage_error)?;
+        }
+        Ok(())
+    }
+
+    pub async fn cast_json(&self, user_ns: &str, book_id: &str) -> Result<Value, Problem> {
+        let path = self.cast_path(user_ns, book_id)?;
+        let mut cast = read_json(path).await?;
+        if let Some(object) = cast.as_object_mut() {
+            let count = object
+                .get("characters")
+                .and_then(Value::as_array)
+                .map(|items| items.len())
+                .unwrap_or(0);
+            object.insert("operation".to_string(), json!("cast"));
+            object.insert("characterCount".to_string(), json!(count));
+        }
+        Ok(cast)
+    }
+
+    pub async fn chapter_json(
+        &self,
+        user_ns: &str,
+        book_id: &str,
+        chapter_index: usize,
+    ) -> Result<Value, Problem> {
+        let path = self
+            .book_root(user_ns, book_id)?
+            .join("chapters")
+            .join(chapter_index.to_string())
+            .join("manifest.json");
+        read_json(path).await
+    }
+
+    pub async fn audio_file(
+        &self,
+        user_ns: &str,
+        book_id: &str,
+        chapter_index: usize,
+    ) -> Result<(PathBuf, u64), Problem> {
+        let root = self.book_root(user_ns, book_id)?;
+        let manifest = self.chapter_json(user_ns, book_id, chapter_index).await?;
+        let relative = manifest
+            .get("audioPath")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Problem::new(ErrorCode::NotFound).detail("音频不存在"))?;
+        let path = resolve_within(&root, Path::new(relative))
+            .ok_or_else(|| Problem::new(ErrorCode::NotFound).detail("音频路径无效"))?;
+        let metadata = tokio::fs::metadata(&path)
+            .await
+            .map_err(|_| Problem::new(ErrorCode::NotFound).detail("音频不存在"))?;
+        Ok((path, metadata.len()))
+    }
+
+    async fn load_book(&self, user_ns: &str, book_id: &str) -> Result<Book, Problem> {
+        let row = self
+            .book_service
+            .book_repo()
+            .get(user_ns, book_id)
+            .await
+            .map_err(Problem::from)?
+            .ok_or_else(|| Problem::new(ErrorCode::BookNotFound).detail("书籍不存在"))?;
+        Ok(Book {
+            book_id: Some(row.book_id),
+            book_url: row.book_url,
+            book_source_id: row.book_source_id,
+            toc_url: row.toc_url,
+            name: row.name,
+            author: row.author,
+            ..Book::default()
+        })
+    }
+
+    async fn fetch_chapter_content(
+        &self,
+        user_ns: &str,
+        book: &Book,
+        chapter: &BookChapter,
+    ) -> Result<String, Problem> {
+        if is_local_txt_url(&chapter.url) || is_local_txt_origin(&book.origin) {
+            let url = local_chapter_url(&chapter.url, chapter.index);
+            return self
+                .local_txt
+                .get_content(user_ns, &url)
+                .await
+                .map_err(Problem::from);
+        }
+        if is_local_epub_url(&chapter.url) || is_local_epub_origin(&book.origin) {
+            let url = local_chapter_url(&chapter.url, chapter.index);
+            return self
+                .local_epub
+                .get_content(user_ns, &url)
+                .await
+                .map_err(Problem::from);
+        }
+        let source_id = book
+            .book_source_id
+            .ok_or_else(|| Problem::new(ErrorCode::SourceNotFound).detail("书源不存在"))?;
+        let source = self
+            .book_source_service
+            .get_by_id(user_ns, source_id)
+            .await
+            .map_err(Problem::from)?
+            .ok_or_else(|| Problem::new(ErrorCode::SourceNotFound).detail("书源不存在"))?;
+        self.book_service
+            .get_content(
+                user_ns,
+                book.book_id.as_deref().unwrap_or_default(),
+                &source,
+                &repair_encoded_url(&chapter.url),
+            )
+            .await
+            .map_err(Problem::from)
+    }
+
+    fn cast_path(&self, user_ns: &str, book_id: &str) -> Result<PathBuf, Problem> {
+        Ok(self
+            .book_root(user_ns, book_id)?
+            .join("cast")
+            .join("descriptions.json"))
+    }
+
+    fn book_root(&self, user_ns: &str, book_id: &str) -> Result<PathBuf, Problem> {
+        if user_ns.len() > 64
+            || !user_ns
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            return Err(Problem::new(ErrorCode::ValidationFailed).detail("用户命名空间无效"));
+        }
+        let canonical = crate::storage::db::repo::canonical_book_id(book_id)
+            .ok_or_else(|| Problem::new(ErrorCode::BookNotFound).detail("书籍 ID 无效"))?;
+        Ok(self.root.join(user_ns).join(canonical))
+    }
+}
+
+fn absolute_root(storage_dir: &str) -> PathBuf {
+    let root = PathBuf::from(storage_dir).join("tts");
+    if root.is_absolute() {
+        root
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(root)
+    }
+}
+
+fn local_chapter_url(url: &str, index: i32) -> String {
+    let repaired = repair_encoded_url(url);
+    if repaired.contains('#') {
+        repaired
+    } else {
+        format!(
+            "{}#{}",
+            repaired.trim_end_matches('#'),
+            index.max(0) as usize
+        )
+    }
+}
+
+fn storage_error(error: std::io::Error) -> Problem {
+    tracing::warn!(%error, "TTS 存储操作失败");
+    Problem::new(ErrorCode::Internal).detail("TTS 存储操作失败")
+}
+
+async fn read_json(path: PathBuf) -> Result<Value, Problem> {
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|_| Problem::new(ErrorCode::NotFound).detail("TTS 结果不存在"))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|_| Problem::new(ErrorCode::Internal).detail("TTS 结果格式无效"))
+}
+
+fn to_plaintext(content: &str) -> String {
+    let without_script = crate::util::text::compiled_regex(
+        r"(?is)<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>|<!--.*?-->",
+    )
+    .map(|re| re.replace_all(content, "").into_owned())
+    .unwrap_or_else(|| content.to_string());
+    let with_breaks = regex::Regex::new(r"(?i)<br\s*/?>|</(?:p|div|h[1-6]|li)\s*>")
+        .map(|re| re.replace_all(&without_script, "\n").into_owned())
+        .unwrap_or(without_script);
+    with_breaks
+        .lines()
+        .map(|line| {
+            let text = crate::util::text::strip_html_tags(line);
+            decode_entities(&text)
+        })
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn decode_entities(value: &str) -> String {
+    let Some(numeric) = crate::util::text::compiled_regex(r"&#(?:x([0-9A-Fa-f]+)|([0-9]+));")
+    else {
+        return value.to_string();
+    };
+    let decoded = numeric.replace_all(value, |caps: &regex::Captures| {
+        let (digits, radix) = if let Some(hex) = caps.get(1) {
+            (hex.as_str(), 16)
+        } else if let Some(decimal) = caps.get(2) {
+            (decimal.as_str(), 10)
+        } else {
+            return caps[0].to_string();
+        };
+        u32::from_str_radix(digits, radix)
+            .ok()
+            .and_then(char::from_u32)
+            .map(|ch| ch.to_string())
+            .unwrap_or_else(|| caps[0].to_string())
+    });
+    decoded
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plaintext_keeps_paragraphs_and_decodes_entities() {
+        let text = to_plaintext(
+            "<script>alert(1)</script><p>第一行&amp;说明</p><p>&#31532;二行<br>&#x7b2c;三行</p>",
+        );
+        assert_eq!(text, "第一行&说明\n第二行\n第三行");
+        assert_eq!(decode_entities("&amp;#31532;"), "&#31532;");
+    }
+
+    #[test]
+    fn local_url_adds_missing_index() {
+        assert_eq!(local_chapter_url("local-txt-test", 3), "local-txt-test#3");
+        assert_eq!(local_chapter_url("local-txt-test#4", 3), "local-txt-test#4");
+    }
+}

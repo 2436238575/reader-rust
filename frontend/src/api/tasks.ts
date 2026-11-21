@@ -118,9 +118,13 @@ export function createSourceTestTask(params: {
 
 /** 书源测试结果 → 旧 UI 形状（SourcesView 的合并/提示逻辑零改动）。 */
 export function asSourceTestResult(value: unknown): BookSourceTestResponse | null {
-  const result = value as
-    | { total?: number; valid?: number; invalid?: number; markedInvalid?: number; results?: unknown }
-    | null
+  const result = value as {
+    total?: number
+    valid?: number
+    invalid?: number
+    markedInvalid?: number
+    results?: unknown
+  } | null
   if (!result || !Array.isArray(result.results)) return null
   const results = (result.results as ApiSourceTestItem[]).map((item) => ({
     bookSourceId: item.sourceId ? parseSourceId(item.sourceId) : undefined,
@@ -144,7 +148,8 @@ export function asSourceTestResult(value: unknown): BookSourceTestResponse | nul
   }
 }
 
-export function getTask(taskId: string): Promise<ApiTask> {  return http.get<ApiTask>(`/tasks/${taskId}`, { baseURL: API_V1_BASE }).then((r) => r.data)
+export function getTask(taskId: string): Promise<ApiTask> {
+  return http.get<ApiTask>(`/tasks/${taskId}`, { baseURL: API_V1_BASE }).then((r) => r.data)
 }
 
 export function cancelTask(taskId: string): Promise<void> {
@@ -160,6 +165,18 @@ export function getTaskResult(taskId: string, cursor?: string): Promise<unknown>
     .then((r) => r.data)
 }
 
+/** 按服务端 resultHref 读取资源，同时兼容部署前缀。 */
+export function getTaskResultResource(taskId: string, resultHref: string): Promise<unknown> {
+  const taskPath = `/tasks/${taskId}/result`
+  const marker = resultHref.indexOf('/v1/')
+  const path = resultHref.endsWith(taskPath)
+    ? taskPath
+    : marker >= 0
+      ? resultHref.slice(marker + 3)
+      : resultHref
+  return http.get(path, { baseURL: API_V1_BASE }).then((r) => r.data)
+}
+
 /** 任务结果的窄化：搜索分页 / 预下载摘要。 */
 export function asSearchResult(value: unknown): SearchTaskResult | null {
   const result = value as Partial<SearchTaskResult> | null
@@ -172,6 +189,8 @@ export function asPrefetchSummary(value: unknown): PrefetchSummary | null {
 }
 
 export interface TaskRunHandlers {
+  /** 主动 close 是否同时取消后台任务；默认 true。阅读器关面板应传 false。 */
+  cancelOnClose?: boolean
   onProgress?: (progress: TaskProgress) => void
   onItem?: (items: ApiSearchBook[], event: TaskItemEvent) => void
   onError?: (problem: TaskProblem) => void
@@ -190,7 +209,7 @@ export interface TaskRunHandle {
  * - SSE 推送增量（`progress`/`item`/`error`/`done`）；
  * - 2 秒轮询 `GET /v1/tasks/{id}` 兜底：SSE 断线/事件丢包时仍能发现终态；
  * - 浏览器原生 `EventSource` 自动重连带 `Last-Event-ID`；
- * - 主动 `close()`（新搜索/卸载）会 DELETE 取消任务，避免后台白跑。
+ * - 主动 `close()` 默认 DELETE 取消任务；面板类后台任务可设 `cancelOnClose: false`。
  */
 export function runTask(task: ApiTask, handlers: TaskRunHandlers): TaskRunHandle {
   let settled = false
@@ -220,7 +239,7 @@ export function runTask(task: ApiTask, handlers: TaskRunHandlers): TaskRunHandle
     let result: unknown
     if (resultHref) {
       try {
-        result = await getTaskResult(task.id)
+        result = await getTaskResultResource(task.id, resultHref)
       } catch {
         result = undefined
       }
@@ -299,7 +318,9 @@ export function runTask(task: ApiTask, handlers: TaskRunHandlers): TaskRunHandle
       if (settled) return
       settled = true
       cleanup()
-      void cancelTask(task.id).catch(() => undefined)
+      if (handlers.cancelOnClose !== false) {
+        void cancelTask(task.id).catch(() => undefined)
+      }
     },
   }
 }

@@ -64,6 +64,8 @@ pub enum TaskKind {
     ChapterImport,
     AiGenerate,
     AiChat,
+    TtsCast,
+    TtsChapter,
 }
 
 impl TaskKind {
@@ -72,7 +74,11 @@ impl TaskKind {
     pub fn is_background(self) -> bool {
         matches!(
             self,
-            Self::PrefetchCache | Self::ChapterImport | Self::SourceImport
+            Self::PrefetchCache
+                | Self::ChapterImport
+                | Self::SourceImport
+                | Self::TtsCast
+                | Self::TtsChapter
         )
     }
 }
@@ -645,6 +651,15 @@ impl TaskService {
         entry.view.started_at = Some(rfc3339_secs(now));
         let progress = entry.view.progress.clone();
         push_event(entry, capacity, max_bytes, "progress", &progress);
+    }
+
+    /// 结果由领域服务持久化时，只把读取地址挂到任务上（如 TTS manifest），
+    /// 不把大对象塞进内存结果集。
+    pub fn set_result_href(&self, id: &str, href: String) {
+        let mut inner = self.lock();
+        if let Some(entry) = inner.tasks.get_mut(id) {
+            entry.view.result_href = Some(href);
+        }
     }
 
     /// 更新进度并发 `progress` 事件。

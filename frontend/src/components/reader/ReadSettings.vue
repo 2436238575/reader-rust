@@ -429,6 +429,13 @@
           >
             OpenAI Speech
           </button>
+          <button
+            class="opt-btn"
+            :class="{ active: store.speechConfig.provider === 'multi' }"
+            @click="store.setSpeechProvider('multi')"
+          >
+            多发音人
+          </button>
         </div>
       </div>
 
@@ -446,7 +453,7 @@
         </select>
       </div>
 
-      <template v-else>
+      <template v-else-if="store.speechConfig.provider === 'openai'">
         <div class="setting-row">
           <label>模型来源</label>
           <div class="btn-group">
@@ -491,6 +498,11 @@
           </template>
         </div>
       </template>
+
+      <div v-else class="server-speech-note">
+        多发音人使用服务端配置的两套文字模型与
+        MiMo，按整章生成并保存音频；角色表和生成任务在阅读器朗读面板中管理。
+      </div>
 
       <div class="setting-row setting-row-top">
         <label>朗读语速</label>
