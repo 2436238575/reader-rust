@@ -2152,7 +2152,7 @@ paths:
       responses:
         '200':
           content:
-            audio/wav: {}
+            audio/mpeg: {}
         '404':
           content:
             application/problem+json:

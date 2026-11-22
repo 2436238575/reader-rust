@@ -28,7 +28,9 @@ FROM ghcr.io/astral-sh/uv:0.12.21 AS uv
 FROM alpine:3.22
 ARG TARGET_TRIPLE
 
-RUN apk add --no-cache ca-certificates tzdata \
+# ffmpeg：TTS 章节音频拼接后转 48kbps mono MP3（语音档），播放流量约为 WAV 的 1/8；
+# 没有它时整章音频回落 WAV，功能不失败
+RUN apk add --no-cache ca-certificates tzdata ffmpeg \
     && addgroup -S app && adduser -S -G app app
 
 WORKDIR /app

@@ -180,6 +180,8 @@ def run_chapter(frame: dict[str, Any], book_path: Path, job_dir: Path) -> dict[s
         "castFile": str(cast_file),
         "planFile": str(plan_path),
         "audioFile": str(audio_path),
+        # concat 阶段有 ffmpeg 时产出的语音档 MP3 与 WAV 同目录，
+        # Rust 侧按同目录探测优先返回，不需要显式传递
         "audioBytes": audio_path.stat().st_size,
         "audioDurationSecs": round(sum(float(item.get("audio_duration") or 0) for item in records), 2),
         "spans": len(records),

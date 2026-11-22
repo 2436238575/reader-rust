@@ -783,11 +783,18 @@ impl TtsService {
                     .await
                     .map_err(storage_error)?;
             }
+            // 语音档 MP3 不需要搬运：worker 的拼接产物（full.wav / full.mp3）
+            // 本就落在 audioPath 同目录，audio_file 按同目录探测优先返回 MP3
+            let created_at = now_ts();
             let mut manifest = result.clone();
             manifest["bookId"] = json!(book_id);
             manifest["audioPath"] = json!(relative.to_string_lossy().replace('\\', "/"));
-            manifest["audioUrl"] = json!(format!("/v1/books/{book_id}/tts/chapters/{index}/audio"));
-            manifest["createdAt"] = json!(now_ts());
+            // 版本参数让浏览器按 immutable 长缓存整章音频；重新生成后
+            // createdAt 变化即新 URL，天然绕开旧缓存
+            manifest["audioUrl"] = json!(format!(
+                "/v1/books/{book_id}/tts/chapters/{index}/audio?v={created_at}"
+            ));
+            manifest["createdAt"] = json!(created_at);
             manifest["castFile"] = Value::Null;
             manifest["planFile"] = Value::Null;
             manifest["audioFile"] = Value::Null;
@@ -915,6 +922,14 @@ impl TtsService {
             .ok_or_else(|| Problem::new(ErrorCode::NotFound).detail("音频不存在"))?;
         let path = resolve_within(&root, Path::new(relative))
             .ok_or_else(|| Problem::new(ErrorCode::NotFound).detail("音频路径无效"))?;
+        // 拼接阶段有 ffmpeg 时产出的语音档 MP3：优先返回（流量约为 WAV
+        // 的 1/8）；没有则照常 WAV
+        if path.extension().is_some_and(|ext| ext == "wav") {
+            let mp3 = path.with_extension("mp3");
+            if let Ok(metadata) = tokio::fs::metadata(&mp3).await {
+                return Ok((mp3, metadata.len()));
+            }
+        }
         let metadata = tokio::fs::metadata(&path)
             .await
             .map_err(|_| Problem::new(ErrorCode::NotFound).detail("音频不存在"))?;

@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""把逐请求 WAV 按段号拼成一个章节音频，便于试听。"""
+"""把逐请求 WAV 按段号拼成一个章节音频，便于试听。
+
+拼接完成后若环境里有 ffmpeg，则再产出 48kbps mono 的 MP3（语音档）：
+播放流量约为 WAV 的 1/8，`GET chapters/{n}/audio` 优先返回 MP3。
+没有 ffmpeg 时只落 WAV，不失败。
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import subprocess
 import wave
 from pathlib import Path
+
+MP3_BITRATE = "48k"
 
 
 def main() -> int:
@@ -106,7 +115,34 @@ def main() -> int:
         output.writeframes(b"".join(frames))
     (source / "manifest.txt").write_text("\n".join(manifest) + "\n", encoding="utf-8")
     print(f"拼接 {used} 段 -> {target}")
+    encode_mp3(target, params)
     return 0
+
+
+def encode_mp3(wav_path: Path, params: tuple) -> Path | None:
+    """有 ffmpeg 就把整章 WAV 转成语音档 MP3；失败只提示，不影响 WAV 产物。"""
+    if shutil.which("ffmpeg") is None:
+        print("未找到 ffmpeg，保留 WAV（安装后重新生成章节可得到 MP3）")
+        return None
+    target = wav_path.with_suffix(".mp3")
+    command = [
+        "ffmpeg", "-loglevel", "error", "-y",
+        "-i", str(wav_path),
+        "-codec:a", "libmp3lame",
+        "-b:a", MP3_BITRATE,
+        "-ar", str(params[2]),
+        "-ac", str(params[0]),
+        str(target),
+    ]
+    try:
+        subprocess.run(command, check=True, capture_output=True, timeout=300)
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f"MP3 转码失败，保留 WAV：{exc}")
+        target.unlink(missing_ok=True)
+        return None
+    size = wav_path.stat().st_size
+    print(f"MP3 {target.name} {target.stat().st_size / 1024 / 1024:.2f}MB（WAV {size / 1024 / 1024:.2f}MB）")
+    return target
 
 
 if __name__ == "__main__":

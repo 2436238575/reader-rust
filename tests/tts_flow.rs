@@ -205,7 +205,39 @@ async fn cast_chapter_manifest_and_audio_flow() {
         .unwrap();
     assert_eq!(manifest["chapterIndex"], 0);
     assert_eq!(manifest["audioBytes"], 4844);
+    // 新 manifest 的 audioUrl 带版本参数：浏览器按 immutable 长缓存，
+    // 重新生成后版本变化即新 URL，天然绕开旧缓存
+    let audio_url = manifest["audioUrl"].as_str().unwrap();
+    assert!(audio_url.starts_with(&format!("/v1/books/{book_id}/tts/chapters/0/audio?v=")));
+
+    // MP3 优先返回：拼接阶段产出的语音档 MP3 比整章 WAV 省约 8 倍流量
     let response = server
+        .client
+        .get(format!("{0}{audio_url}", server.base_url))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "audio/mpeg");
+    assert_eq!(
+        response.headers()["cache-control"],
+        "private, max-age=31536000, immutable"
+    );
+    let bytes = response.bytes().await.unwrap();
+    assert_eq!(&bytes[..3], b"ID3");
+
+    // 回退：MP3 缺失（无 ffmpeg 的环境）时返回 WAV，缓存保持重验证
+    let audio_path = manifest["audioPath"].as_str().unwrap().replace('/', "\\");
+    let chapter_mp3 = server
+        .temp_dir
+        .join("tts")
+        .join("user_1")
+        .join(&book_id)
+        .join(&audio_path)
+        .with_extension("mp3");
+    std::fs::remove_file(&chapter_mp3).unwrap();
+    let fallback = server
         .client
         .get(format!(
             "{}/v1/books/{book_id}/tts/chapters/0/audio",
@@ -215,11 +247,12 @@ async fn cast_chapter_manifest_and_audio_flow() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "audio/wav");
-    let bytes = response.bytes().await.unwrap();
-    assert_eq!(bytes.len(), 4844);
-    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(fallback.status(), StatusCode::OK);
+    assert_eq!(fallback.headers()["content-type"], "audio/wav");
+    assert_eq!(fallback.headers()["cache-control"], "private, no-cache");
+    let wav = fallback.bytes().await.unwrap();
+    assert_eq!(wav.len(), 4844);
+    assert_eq!(&wav[..4], b"RIFF");
 }
 
 #[tokio::test]

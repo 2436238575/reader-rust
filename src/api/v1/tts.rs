@@ -351,7 +351,7 @@ async fn get_chapter(
 #[utoipa::path(
     get, path = "/v1/books/{bookId}/tts/chapters/{chapterIndex}/audio", tag = "tts", operation_id = "getTtsChapterAudio",
     params(("bookId" = String, Path), ("chapterIndex" = usize, Path)), security(("cookieAuth" = []), ("bearerAuth" = [])),
-    responses((status = 200, content_type = "audio/wav"), (status = 404, body = Problem, content_type = "application/problem+json"))
+    responses((status = 200, content_type = "audio/mpeg"), (status = 404, body = Problem, content_type = "application/problem+json"))
 )]
 async fn get_audio(
     State(state): State<AppState>,
@@ -363,8 +363,22 @@ async fn get_audio(
         .tts_service
         .audio_file(&user.ns, &book_id, chapter_index)
         .await?;
-    // ServeFile 内建 Range/条件请求：整章 WAV 数十 MB，浏览器 seek 时
-    // 只取对应分片而不是整文件重拉
+    // ServeFile 内建 Range/条件请求：整章音频几十 MB，浏览器 seek 时
+    // 只取对应分片而不是整文件重拉。
+    // 缓存：URL 带 ?v=<createdAt>（manifest 的 audioUrl 自带）时内容
+    // 绝不再变，按 immutable 长缓存——重听零请求；不带版本参数的旧
+    // manifest 保持 no-cache 重验证，重新生成后不会被旧缓存欺骗。
+    let has_version = request.uri().query().is_some_and(|query| {
+        query.split('&').any(|pair| {
+            let mut parts = pair.splitn(2, '=');
+            parts.next() == Some("v") && parts.next().is_some_and(|value| !value.is_empty())
+        })
+    });
+    let cache_control = if has_version {
+        "private, max-age=31536000, immutable"
+    } else {
+        "private, no-cache"
+    };
     let mut serve = ServeFile::new(path);
     let mut response = serve
         .call(request)
@@ -373,7 +387,7 @@ async fn get_audio(
         .into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-cache"),
+        HeaderValue::from_static(cache_control),
     );
     Ok(response)
 }

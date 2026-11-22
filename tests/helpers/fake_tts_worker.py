@@ -62,6 +62,9 @@ def main():
         handle.setsampwidth(2)
         handle.setframerate(24000)
         handle.writeframes(b"\0\0" * 2400)
+    # 模拟拼接阶段产出的语音档 MP3（真实现由 concat_wavs 调 ffmpeg 生成）
+    mp3_file = audio / "full.mp3"
+    mp3_file.write_bytes(b"ID3 fake mp3 frames")
     emit({"type": "result", "result": {
         "operation": "chapter",
         "chapterIndex": job["chapterIndex"],
@@ -69,6 +72,7 @@ def main():
         "castFile": str(cast_file),
         "planFile": str(plan_file),
         "audioFile": str(audio_file),
+        "audioMp3File": str(mp3_file),
         "audioBytes": audio_file.stat().st_size,
         "audioDurationSecs": 0.1,
         "spans": 1,

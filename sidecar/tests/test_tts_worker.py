@@ -350,3 +350,76 @@ def test_normalize_role_keeps_manual_fields():
     )
     assert role["locked"] is True
     assert role["presetVoice"] == "茉莉"
+
+
+# ─── 章节音频 MP3 转码：ffmpeg 探测降级 ───
+
+
+def _tiny_wav(path) -> None:
+    import wave
+
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(24000)
+        handle.writeframes(b"\0\0" * 10)
+
+
+def test_encode_mp3_uses_voice_profile_and_reports(tmp_path, monkeypatch):
+    from tts_worker import concat_wavs
+
+    wav = tmp_path / "full.wav"
+    _tiny_wav(wav)
+    seen: dict = {}
+
+    def fake_run(command, **kwargs):
+        seen["command"] = command
+        seen["timeout"] = kwargs.get("timeout")
+        # 模拟真实 ffmpeg：成功时产出目标文件
+        import pathlib
+
+        pathlib.Path(command[-1]).write_bytes(b"ID3 fake frames")
+        return None
+
+    monkeypatch.setattr(concat_wavs.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(concat_wavs.subprocess, "run", fake_run)
+
+    target = concat_wavs.encode_mp3(wav, (1, 2, 24000))
+    assert target == wav.with_suffix(".mp3")
+    command = seen["command"]
+    assert command[:2] == ["ffmpeg", "-loglevel"]
+    assert "-b:a" in command and command[command.index("-b:a") + 1] == "48k"
+    assert command[command.index("-ac") + 1] == "1"
+    assert command[-1].endswith("full.mp3")
+
+
+def test_encode_mp3_degrades_without_ffmpeg(tmp_path, monkeypatch):
+    from tts_worker import concat_wavs
+
+    wav = tmp_path / "full.wav"
+    _tiny_wav(wav)
+    monkeypatch.setattr(concat_wavs.shutil, "which", lambda name: None)
+
+    assert concat_wavs.encode_mp3(wav, (1, 2, 24000)) is None
+    assert not wav.with_suffix(".mp3").exists()
+
+
+def test_encode_mp3_removes_partial_output_on_failure(tmp_path, monkeypatch):
+    from tts_worker import concat_wavs
+
+    wav = tmp_path / "full.wav"
+    _tiny_wav(wav)
+
+    def failing_run(command, **kwargs):
+        # 模拟真实 ffmpeg 行为：失败前留下半个文件，check=True 抛错
+        import pathlib
+        import subprocess
+
+        pathlib.Path(command[-1]).write_bytes(b"ID3")
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(concat_wavs.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(concat_wavs.subprocess, "run", failing_run)
+
+    assert concat_wavs.encode_mp3(wav, (1, 2, 24000)) is None
+    assert not wav.with_suffix(".mp3").exists()

@@ -123,6 +123,8 @@ AI资料/AI 地图/听书 TTS 可以使用「后端」模型：请求经 `/v1/ai
 
 结果保存在 `STORAGE_DIR/tts/<用户>/<书>/`，文字响应与 WAV 共享缓存位于其 `cache/` 子目录。整本导出限制为 64MB / 10000 章；当前版本不自动清理任务产物、共享缓存与 rollout。worker 只使用 Python 标准库，部署时随现有 `sidecar/` 一起发布即可。
 
+整章音频在拼接后会转成 48kbps mono MP3（LAME 语音档）供播放，流量约为 WAV 的 1/8：播放端点自动探测同目录的 `full.mp3` 优先返回，`audioUrl` 带版本参数供浏览器按 immutable 长缓存，重复收听不再发请求。转码依赖 `ffmpeg`：Docker 镜像已内置；源码部署时 PATH 里有 `ffmpeg` 即生效，没有则播放整章 WAV，功能不受影响，补装后重新生成对应章节即可得到 MP3。
+
 ### AI 资料编排（Python sidecar）
 
 AI 资料的使用建议、剧情摘要、人物/关系/地点与世界观的生成循环运行在**后端拉起的
