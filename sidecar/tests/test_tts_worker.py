@@ -423,3 +423,48 @@ def test_encode_mp3_removes_partial_output_on_failure(tmp_path, monkeypatch):
 
     assert concat_wavs.encode_mp3(wav, (1, 2, 24000)) is None
     assert not wav.with_suffix(".mp3").exists()
+
+
+# ─── 归属 gate：旁白是合法说话人 ───
+
+
+def test_analyze_gate_accepts_narrator_segments(tmp_path, monkeypatch):
+    """回归：PRONOUNS 并入「旁白」后，生成侧 gate 曾把所有旁白段判非法，
+    整章 invalidSegments 导致任务失败。旁白/系统是合法说话人。"""
+    import argparse
+    import json
+
+    from tts_worker import analyze_openai
+
+    book = tmp_path / "book.txt"
+    book.write_text("第1章 试\n旁白第一段。\n“台词一。”\n旁白第二段。\n", encoding="utf-8")
+    plan_payload = {
+        "characters": [],
+        "segments": [
+            {"i": 0, "kind": "叙述", "speaker": "旁白", "tone": "平静", "style": ""},
+            {"i": 1, "kind": "对话", "speaker": "旁白", "tone": "平静", "style": ""},
+            {"i": 2, "kind": "叙述", "speaker": "旁白", "tone": "平静", "style": ""},
+        ],
+    }
+
+    def fake_chat(base_url, api_key, model, messages, max_tokens, timeout, **kwargs):
+        return {
+            "content": json.dumps(plan_payload, ensure_ascii=False),
+            "elapsed": 0.1,
+        }
+
+    monkeypatch.setattr(analyze_openai, "openai_chat", fake_chat)
+
+    from tts_eval import load_chapters
+
+    chapter = load_chapters(book)[1]
+    args = argparse.Namespace(
+        model="m", max_paragraphs=80, window_chars=4000, context_chars=0,
+        lookahead_paragraphs=0, response_cache="off", max_tokens=512, timeout=30,
+        allow_private=False, pov="", book_name="book", voice_map={}, cast_characters=[],
+    )
+    result = analyze_openai.analyze_chapter("http://127.0.0.1:9", "k", "m", chapter, {}, args)
+    assert result["covered"] == 3
+    assert result["gate"]["status"] == "passed", result["gate"]
+    speakers = {segment["speaker"] for segment in result["segments"]}
+    assert speakers == {"旁白"}

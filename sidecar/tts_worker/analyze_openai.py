@@ -394,7 +394,9 @@ def analyze_chapter(
         item["i"] for item in final_segments
         if item.get("kind") not in ("对话", "心理", "叙述")
         or item.get("tone") not in TONES
-        or item.get("speaker") in PRONOUNS
+        # 旁白/系统是合法说话人；PRONOUNS 含「旁白」是给 book_cast 候选
+        # 过滤防误抓用的，不是说话人黑名单——模型把叙述段标给旁白是常态
+        or (item.get("speaker") in PRONOUNS and item.get("speaker") not in ("旁白", "系统"))
         or not item.get("speakerId")
     ]
     gate_issues = []
