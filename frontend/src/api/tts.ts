@@ -7,6 +7,7 @@ export type TtsCast = components['schemas']['TtsCastManifest']
 export type TtsCharacter = components['schemas']['TtsCharacter']
 export type TtsChapter = components['schemas']['TtsChapterManifest']
 export type TtsCastOptions = components['schemas']['TtsCastRequest']
+export type TtsCharacterPatch = components['schemas']['TtsCharacterPatch']
 
 /** TTS 资源本体不存在（未生成）→ 调用方按 null 处理；书不存在等其他 404 照常抛出。 */
 function isTtsMissing(error: unknown) {
@@ -70,4 +71,17 @@ export function startTtsChapter(
 
 export function ttsAudioUrl(path: string) {
   return withAppBase(path)
+}
+
+/** 手动编辑角色表单个角色（描述/别名/预设音色/锁定）；返回更新后的完整角色表。 */
+export function updateTtsCharacter(
+  bookId: string,
+  characterId: string,
+  patch: TtsCharacterPatch
+): Promise<TtsCast> {
+  return http
+    .patch<TtsCast>(`/books/${bookId}/tts/cast/characters/${characterId}`, patch, {
+      baseURL: API_V1_BASE,
+    })
+    .then((response) => response.data)
 }

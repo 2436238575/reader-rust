@@ -21,6 +21,7 @@ use crate::{
     util::{safe_path::resolve_within, text::repair_encoded_url, time::now_ts},
 };
 use serde_json::{json, Value};
+use sha2::Digest;
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -38,6 +39,9 @@ use tokio::{
 };
 
 const PROTOCOL_VERSION: u32 = 1;
+/// MiMo 预设音色（与 sidecar tts_worker.mimo_tts.MIMO_VOICES 同源）：
+/// 手动为角色指定后合成走该音色，不再调用 voicedesign
+pub const MIMO_PRESET_VOICES: &[&str] = &["冰糖", "茉莉", "苏打", "白桦", "mimo_default"];
 const DEFAULT_COMMAND: &str = "python -m tts_worker";
 const MAX_EXPORT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EXPORT_CHAPTERS: usize = 10_000;
@@ -538,6 +542,7 @@ impl TtsService {
         Ok(result)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn export_text(
         &self,
         job_dir: &Path,
@@ -739,9 +744,20 @@ impl TtsService {
             tokio::fs::create_dir_all(&cast_dir)
                 .await
                 .map_err(storage_error)?;
-            tokio::fs::copy(source, cast_dir.join("descriptions.json"))
+            let target = cast_dir.join("descriptions.json");
+            // 重新生成不覆盖手动维护的内容：锁定条目原样保留，手动指定的
+            // 预设音色贴回同名新条目；旧表锁定但新表没再出现的角色追加保留
+            let previous = read_json(target.clone()).await.ok();
+            let fresh = read_json(source.to_path_buf())
                 .await
-                .map_err(storage_error)?;
+                .map_err(|_| Problem::new(ErrorCode::Internal).detail("worker 角色表无效"))?;
+            let merged = merge_manual_characters(previous, fresh);
+            tokio::fs::write(
+                &target,
+                serde_json::to_vec_pretty(&merged).map_err(internal_error)?,
+            )
+            .await
+            .map_err(storage_error)?;
         }
         if let Some(index) = chapter_index {
             let audio = Path::new(
@@ -799,6 +815,76 @@ impl TtsService {
             object.insert("characterCount".to_string(), json!(count));
         }
         Ok(cast)
+    }
+
+    /// 手动编辑一个角色：音色描述变化重算 descriptionVersion 与整表
+    /// castVersion（章节音频据此显示过期）；presets/锁定/别名单独更新。
+    pub async fn update_character(
+        &self,
+        user_ns: &str,
+        book_id: &str,
+        character_id: &str,
+        update: CharacterUpdate,
+    ) -> Result<Value, Problem> {
+        let path = self.cast_path(user_ns, book_id)?;
+        let mut cast: Value = read_json(path).await?;
+        let version = {
+            let characters = cast
+                .get_mut("characters")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| Problem::new(ErrorCode::Internal).detail("角色表格式无效"))?;
+            let item = characters
+                .iter_mut()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(character_id))
+                .ok_or_else(|| Problem::new(ErrorCode::NotFound).detail("角色不存在"))?;
+            let Some(object) = item.as_object_mut() else {
+                return Err(Problem::new(ErrorCode::Internal).detail("角色条目格式无效"));
+            };
+            if let Some(voice) = update.voice_description {
+                let hints = object
+                    .get("performanceHints")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                object.insert("voiceDescription".to_string(), json!(voice));
+                object.insert(
+                    "descriptionVersion".to_string(),
+                    json!(description_version_of(&voice, &hints)),
+                );
+            }
+            if let Some(gender) = update.gender {
+                object.insert("gender".to_string(), json!(gender));
+            }
+            if let Some(age) = update.age {
+                object.insert("age".to_string(), json!(age));
+            }
+            if let Some(aliases) = update.aliases {
+                object.insert("aliases".to_string(), json!(aliases));
+            }
+            match update.preset_voice.as_deref() {
+                Some("") => {
+                    object.remove("presetVoice");
+                }
+                Some(voice) => {
+                    object.insert("presetVoice".to_string(), json!(voice));
+                }
+                None => {}
+            }
+            if let Some(locked) = update.locked {
+                object.insert("locked".to_string(), json!(locked));
+            }
+            cast_version_of(characters)
+        };
+        if let Some(object) = cast.as_object_mut() {
+            // 手动编辑改变角色内容，整体版本推进让既有章节音频显示过期
+            object.insert("castVersion".to_string(), json!(version));
+        }
+        tokio::fs::write(
+            self.cast_path(user_ns, book_id)?,
+            serde_json::to_vec_pretty(&cast).map_err(internal_error)?,
+        )
+        .await
+        .map_err(storage_error)?;
+        self.cast_json(user_ns, book_id).await
     }
 
     pub async fn chapter_json(
@@ -915,6 +1001,103 @@ impl TtsService {
             .ok_or_else(|| Problem::new(ErrorCode::BookNotFound).detail("书籍 ID 无效"))?;
         Ok(self.root.join(user_ns).join(canonical))
     }
+}
+
+/// 角色表的单字段手动更新（API 层完成校验后转入）
+#[derive(Debug, Default)]
+pub struct CharacterUpdate {
+    pub voice_description: Option<String>,
+    pub gender: Option<String>,
+    pub age: Option<String>,
+    pub aliases: Option<Vec<String>>,
+    /// MiMo 预设音色；`Some("")` 表示清除，恢复按音色描述合成
+    pub preset_voice: Option<String>,
+    pub locked: Option<bool>,
+}
+
+/// 手动痕迹合并：锁定条目（locked=true）整条保留，手动指定的预设音色
+/// 贴回同名新条目；旧表锁定但新表没再出现的角色追加在末尾不丢弃。
+/// castVersion 按合并后的角色表重算，与 worker 侧 book_cast.cast_version 同公式。
+fn merge_manual_characters(previous: Option<Value>, mut next: Value) -> Value {
+    let Some(previous) = previous else {
+        return next;
+    };
+    let prev_characters = previous
+        .get("characters")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let Some(next_characters) = next
+        .get_mut("characters")
+        .and_then(Value::as_array_mut)
+        .cloned()
+    else {
+        return next;
+    };
+    let is_locked = |item: &Value| item.get("locked").and_then(Value::as_bool) == Some(true);
+    let mut merged: Vec<Value> = Vec::with_capacity(next_characters.len());
+    let mut next_names: HashSet<String> = HashSet::new();
+    for item in next_characters {
+        let name = name_of(&item).to_string();
+        next_names.insert(name.clone());
+        match prev_characters
+            .iter()
+            .find(|prev| name_of(prev) == name.as_str() && !name.is_empty())
+        {
+            Some(prev) if is_locked(prev) => merged.push(prev.clone()),
+            Some(prev) => {
+                let mut item = item;
+                if let Some(voice) = prev.get("presetVoice") {
+                    item.as_object_mut()
+                        .map(|object| object.insert("presetVoice".to_string(), voice.clone()));
+                }
+                merged.push(item);
+            }
+            None => merged.push(item),
+        }
+    }
+    // 旧表锁定、新表不再出现的角色：用户手动维护的内容不丢
+    for prev in &prev_characters {
+        if is_locked(prev) && !next_names.contains(name_of(prev)) {
+            merged.push(prev.clone());
+        }
+    }
+    let version = cast_version_of(&merged);
+    if let Some(object) = next.as_object_mut() {
+        object.insert("characters".to_string(), Value::Array(merged));
+        object.insert("castVersion".to_string(), json!(version));
+    }
+    next
+}
+
+fn name_of(item: &Value) -> &str {
+    item.get("name").and_then(Value::as_str).unwrap_or("")
+}
+
+/// 与 sidecar book_cast.cast_version 同公式：角色表排序紧凑 JSON 的
+/// sha256 前 20 个十六进制字符
+fn cast_version_of(characters: &[Value]) -> String {
+    let raw = serde_json::to_string(characters).unwrap_or_default();
+    let digest = sha2::Sha256::digest(raw.as_bytes());
+    hex::encode(&digest[..10])
+}
+
+/// 与 sidecar tts_eval.role_description_version 同公式：音色描述与表演
+/// 提示的排序紧凑 JSON sha256 前 16 个十六进制字符（voice_ 前缀）。
+/// 编辑音色后缓存指纹随之变化，旧音频不会被误复用。
+fn description_version_of(voice: &str, hints: &Value) -> String {
+    let material = json!({
+        "performanceHints": hints,
+        "voiceDescription": voice,
+    });
+    let raw = serde_json::to_string(&material).unwrap_or_default();
+    let digest = sha2::Sha256::digest(raw.as_bytes());
+    format!("voice_{}", hex::encode(&digest[..8]))
+}
+
+fn internal_error(error: serde_json::Error) -> Problem {
+    tracing::warn!(%error, "TTS JSON 序列化失败");
+    Problem::new(ErrorCode::Internal).detail("TTS 结果格式无效")
 }
 
 fn absolute_root(storage_dir: &str) -> PathBuf {

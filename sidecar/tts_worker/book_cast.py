@@ -773,6 +773,8 @@ def update_cast_from_plans(args: argparse.Namespace, chapters: dict) -> int:
         for item in base.get("characters", [])
         if isinstance(item, dict)
     ]
+    # 手动锁定的角色跳过增量更新：不重新生成描述，只允许手动编辑
+    locked_names = {item["name"] for item in original if item.get("locked")}
     paths = expand_plan_paths(args.update_from_plans)
     if not paths:
         print("找不到用于增量更新的 chapter_*.json", file=sys.stderr)
@@ -781,7 +783,7 @@ def update_cast_from_plans(args: argparse.Namespace, chapters: dict) -> int:
     selected = [
         name
         for name, count in sorted(candidates["counts"].items(), key=lambda item: (-item[1], item[0]))
-        if count >= max(1, args.update_min_turns)
+        if count >= max(1, args.update_min_turns) and name not in locked_names
     ]
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -913,8 +915,17 @@ def update_cast_from_plans(args: argparse.Namespace, chapters: dict) -> int:
             merged.append(updates[name])
             added.append(name)
     missing = [name for name in selected if name not in updates]
+    # 锁定角色与手动指定预设音色的角色由用户维护，无描述不算缺漏；
+    # presetVoice 角色没有音色描述也能正常合成（tts_spans 走预设分支）
     missing = sorted(
-        set(missing) | {item["name"] for item in merged if not base_voice_description(item)}
+        set(missing)
+        | {
+            item["name"]
+            for item in merged
+            if not item.get("locked")
+            and not item.get("presetVoice")
+            and not base_voice_description(item)
+        }
     )
     payload = {
         **base,

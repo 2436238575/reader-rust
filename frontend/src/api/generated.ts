@@ -3828,13 +3828,44 @@ export interface components {
             id: string;
             /** Format: int64 */
             last: number;
+            /** @description 手动锁定：重新生成与增量更新跳过该角色 */
+            locked?: boolean | null;
             name: string;
             performanceHints: string[];
             personality: string;
+            /** @description 手动指定的 MiMo 预设音色；None 表示按音色描述合成 */
+            presetVoice?: string | null;
             sources: components["schemas"]["TtsCharacterSource"][];
             /** Format: int32 */
             turns: number;
             voiceDescription: string;
+        };
+        /** @description 角色表单字段手动更新；全部字段可选，只更新给出的项。 */
+        TtsCharacterPatch: {
+            /** @default null */
+            age: string | null;
+            /**
+             * @description 别名整组替换
+             * @default null
+             */
+            aliases: string[] | null;
+            /** @default null */
+            gender: string | null;
+            /**
+             * @description 锁定后重新生成与增量更新跳过该角色，只允许手动编辑
+             * @default null
+             */
+            locked: boolean | null;
+            /**
+             * @description MiMo 预设音色；空串清除（恢复按音色描述合成）
+             * @default null
+             */
+            presetVoice: string | null;
+            /**
+             * @description 基准音色描述；给出时重算描述版本让旧章节音频显示过期
+             * @default null
+             */
+            voiceDescription: string | null;
         };
         TtsCharacterSource: {
             /** Format: int64 */

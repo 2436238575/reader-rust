@@ -299,3 +299,54 @@ def test_speech_verb_discovery_keeps_classic_layout(tmp_path: Path):
     chapters = load_chapters(_write_book(tmp_path, text))
     counts = collect_name_counts(chapters, set(), build_mention_dictionary(chapters))
     assert {name for name in counts if len(name) == 2} >= {"张三", "李四", "王五"}
+
+
+# ─── 角色表手动维护：预设音色优先级与字段透传 ───
+
+
+def test_resolve_voice_plan_branches():
+    """合成方式优先级：克隆样本 > 手动预设音色 > voicedesign 描述 > 自动映射。"""
+    from tts_worker.tts_spans import resolve_voice_plan
+
+    # 克隆样本最优先
+    label, kind, extra = resolve_voice_plan("甲", "data:audio/wav;base64,QQ==", {}, "", "苏打", "m")
+    assert (label, kind) == ("clone:甲", "clone")
+    assert extra["model"] == "mimo-v2.5-tts-voiceclone"
+    assert extra["sample_sha256"]
+
+    # 手动预设音色压过 voicedesign 描述
+    label, kind, extra = resolve_voice_plan(
+        "米莉亚", "", {"presetVoice": "冰糖", "descriptionVersion": "v1"}, "描述文本", "苏打", "m"
+    )
+    assert (label, kind) == ("冰糖", "preset")
+    assert extra == {"model": "m", "voice": "冰糖"}
+
+    # 无预设时走 voicedesign
+    label, kind, extra = resolve_voice_plan(
+        "米莉亚", "", {"descriptionVersion": "v1"}, "描述文本", "苏打", "m"
+    )
+    assert (label, kind) == ("voicedesign", "voicedesign")
+    assert extra["description"] == "描述文本"
+    assert extra["description_version"] == "v1"
+
+    # 都没有：回落到片段自动映射的预设音色
+    label, kind, extra = resolve_voice_plan("路人", "", {}, "", "白桦", "m")
+    assert (label, kind) == ("白桦", "preset")
+    assert extra == {"model": "m", "voice": "白桦"}
+
+
+def test_normalize_role_keeps_manual_fields():
+    """normalize_role 透传手动维护字段：locked 与 presetVoice 不被归一过程剥掉。"""
+    from tts_worker.tts_eval import normalize_role
+
+    role = normalize_role(
+        {
+            "name": "米莉亚",
+            "description": "清爽少女声线",
+            "locked": True,
+            "presetVoice": "茉莉",
+        },
+        "book",
+    )
+    assert role["locked"] is True
+    assert role["presetVoice"] == "茉莉"

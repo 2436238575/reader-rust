@@ -223,6 +223,133 @@ async fn cast_chapter_manifest_and_audio_flow() {
 }
 
 #[tokio::test]
+async fn character_patch_and_locked_merge_survive_recast() {
+    let server = Server::start().await;
+    let book_id = server.upload().await;
+    let cast_task = server
+        .post_task(&format!("/v1/books/{book_id}/tts/cast"))
+        .await;
+    server.wait_task(&cast_task).await;
+
+    // 手动维护：锁定「甲」并指定 MiMo 预设音色；别名整组替换并去重
+    let patched: Value = server
+        .client
+        .patch(format!(
+            "{}/v1/books/{book_id}/tts/cast/characters/role_fake_a",
+            server.base_url
+        ))
+        .bearer_auth(&server.token)
+        .header("x-requested-with", "XMLHttpRequest")
+        .json(&json!({
+            "locked": true,
+            "presetVoice": "冰糖",
+            "aliases": ["甲甲", "甲甲", " "],
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(patched["characters"][0]["locked"], json!(true));
+    assert_eq!(patched["characters"][0]["presetVoice"], json!("冰糖"));
+    let aliases = patched["characters"][0]["aliases"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(aliases, vec![json!("甲甲")]);
+    // 手动编辑推进整体版本，让既有章节音频显示过期
+    assert!(patched["castVersion"]
+        .as_str()
+        .is_some_and(|v| v.len() == 20));
+
+    // 重新生成：锁定条目原样保留（含预设音色），未锁定的「乙」照常被覆盖
+    let recast = server
+        .post_task(&format!("/v1/books/{book_id}/tts/cast"))
+        .await;
+    server.wait_task(&recast).await;
+    let cast: Value = server
+        .client
+        .get(format!("{}/v1/books/{book_id}/tts/cast", server.base_url))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let characters = cast["characters"].as_array().unwrap().clone();
+    let a = characters
+        .iter()
+        .find(|item| item["name"] == json!("甲"))
+        .expect("甲保留在角色表");
+    assert_eq!(a["locked"], json!(true));
+    assert_eq!(a["presetVoice"], json!("冰糖"));
+    assert_eq!(a["id"], json!("role_fake_a"));
+    assert!(characters
+        .iter()
+        .any(|item| item["name"] == json!("乙") && item.get("locked").is_none()));
+}
+
+#[tokio::test]
+async fn character_patch_validates_character_and_voice() {
+    let server = Server::start().await;
+    let book_id = server.upload().await;
+    let cast_task = server
+        .post_task(&format!("/v1/books/{book_id}/tts/cast"))
+        .await;
+    server.wait_task(&cast_task).await;
+
+    let base = format!("{}/v1/books/{book_id}/tts/cast/characters", server.base_url);
+    let patch = |path: &str, body: Value| {
+        server
+            .client
+            .patch(format!("{base}{path}"))
+            .bearer_auth(&server.token)
+            .header("x-requested-with", "XMLHttpRequest")
+            .json(&body)
+            .send()
+    };
+
+    // 不存在的角色 → 404 problem
+    let missing = patch("/role_missing", json!({"locked": true}))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let problem: Value = missing.json().await.unwrap();
+    assert_eq!(problem["code"], json!("NOT_FOUND"));
+
+    // 非法预设音色 → 422；空描述同样拒绝
+    let invalid = patch("/role_fake_a", json!({"presetVoice": "不存在"}))
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let empty = patch("/role_fake_a", json!({"voiceDescription": "  "}))
+        .await
+        .unwrap();
+    assert_eq!(empty.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // 未生成角色表的书 → 404（换一本书：本地书按内容去重，同文本会得到同一 bookId）
+    let other = server.upload_text("第1章 另一本\n苏桃：“另一本书。”").await;
+    assert_ne!(other, book_id);
+    let no_cast = server
+        .client
+        .patch(format!(
+            "{}/v1/books/{other}/tts/cast/characters/role_fake_a",
+            server.base_url
+        ))
+        .bearer_auth(&server.token)
+        .header("x-requested-with", "XMLHttpRequest")
+        .json(&json!({"locked": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_cast.status(), StatusCode::NOT_FOUND);
+    let problem: Value = no_cast.json().await.unwrap();
+    assert_eq!(problem["code"], json!("NOT_FOUND"));
+}
+
+#[tokio::test]
 async fn cast_and_chapter_tasks_skip_image_only_chapters() {
     let server = Server::start().await;
     // 第 1 章是封面（空正文）、第 2 章起才有可朗读内容；本地 epub 的

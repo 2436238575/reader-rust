@@ -580,6 +580,35 @@ def plan_gate_issues(plan: dict, chapter) -> list[dict]:
     return issues
 
 
+def resolve_voice_plan(
+    speaker: str,
+    sample_uri: str,
+    role: dict,
+    description: str,
+    span_voice: str,
+    model: str,
+) -> tuple[str, str, dict]:
+    """单个声音片段的合成方式：克隆样本 > 手动指定的预设音色 > voicedesign
+    音色描述；都没有时回落到片段自动映射的预设音色。
+    返回 (voice_label, tts_kind, spec 附加字段)。"""
+    if sample_uri:
+        digest = hashlib.sha256(sample_uri.encode("ascii")).hexdigest()
+        return f"clone:{speaker}", "clone", {
+            "model": MIMO_CLONE_MODEL,
+            "sample_sha256": digest,
+        }
+    preset = str(role.get("presetVoice") or "")
+    if preset:
+        return preset, "preset", {"model": model, "voice": preset}
+    if description:
+        return "voicedesign", "voicedesign", {
+            "model": MIMO_DESIGN_MODEL,
+            "description": description,
+            "description_version": str(role.get("descriptionVersion") or ""),
+        }
+    return span_voice, "preset", {"model": model, "voice": span_voice}
+
+
 def run(args: argparse.Namespace) -> int:
     env = use_text_profile(load_env(Path(args.env)), "simple")
     api_key = env.get("AI_SPEECH_API_KEY", "").strip()
@@ -651,7 +680,10 @@ def run(args: argparse.Namespace) -> int:
             raw_roles = [item for item in data["characters"] if isinstance(item, dict)]
         for raw in raw_roles:
             role = normalize_role(raw, book_path.stem)
-            if not role.get("name") or not base_voice_description(role):
+            # 手动指定了预设音色的角色不需要音色描述（合成走预设分支）
+            if not role.get("name"):
+                continue
+            if not base_voice_description(role) and not role.get("presetVoice"):
                 continue
             design_voices[str(role["name"])] = role
             for alias in role.get("aliases") or []:
@@ -761,25 +793,10 @@ def run(args: argparse.Namespace) -> int:
             "format": "wav",
             "message_layout": "natural-language-v1",
         }
-        if sample_uri:
-            voice_label = f"clone:{span.speaker}"
-            tts_kind = "clone"
-            spec.update(
-                model=MIMO_CLONE_MODEL,
-                sample_sha256=hashlib.sha256(sample_uri.encode("ascii")).hexdigest(),
-            )
-        elif description:
-            voice_label = "voicedesign"
-            tts_kind = "voicedesign"
-            spec.update(
-                model=MIMO_DESIGN_MODEL,
-                description=description,
-                description_version=description_version,
-            )
-        else:
-            voice_label = span.voice
-            tts_kind = "preset"
-            spec.update(model=model, voice=span.voice)
+        voice_label, tts_kind, extra = resolve_voice_plan(
+            span.speaker, sample_uri, role, description, span.voice, model
+        )
+        spec.update(extra)
         return {
             "sample_uri": sample_uri,
             "description": description,

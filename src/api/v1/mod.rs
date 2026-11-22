@@ -586,6 +586,7 @@ pub fn openapi_yaml() -> String {
         crate::model::ai_model::AiModelKind,
         tts::TtsCastRequest,
         tts::TtsChapterRequest,
+        tts::TtsCharacterPatch,
         tts::TtsCastManifest,
         tts::TtsChapterManifest,
         tts::TtsCharacter,

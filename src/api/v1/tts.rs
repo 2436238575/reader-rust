@@ -4,13 +4,16 @@ use crate::{
         v1::{V1Json, V1User},
         AppState,
     },
-    service::task_service::TaskView,
+    service::{
+        task_service::TaskView,
+        tts_service::{CharacterUpdate, MIMO_PRESET_VOICES},
+    },
 };
 use axum::{
     extract::{Path, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, patch, post},
     Json, Router,
 };
 use serde::Deserialize;
@@ -24,6 +27,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/v1/books/{bookId}/tts/cast",
             post(start_cast).get(get_cast),
+        )
+        .route(
+            "/v1/books/{bookId}/tts/cast/characters/{characterId}",
+            patch(update_character),
         )
         .route(
             "/v1/books/{bookId}/tts/chapters/{chapterIndex}",
@@ -61,6 +68,27 @@ pub struct TtsChapterRequest {
     pub refresh: bool,
 }
 
+/// 角色表单字段手动更新；全部字段可选，只更新给出的项。
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct TtsCharacterPatch {
+    /// 基准音色描述；给出时重算描述版本让旧章节音频显示过期
+    #[schema(min_length = 1, max_length = 2000)]
+    pub voice_description: Option<String>,
+    #[schema(max_length = 32)]
+    pub gender: Option<String>,
+    #[schema(max_length = 32)]
+    pub age: Option<String>,
+    /// 别名整组替换
+    #[schema(max_items = 20)]
+    pub aliases: Option<Vec<String>>,
+    /// MiMo 预设音色；空串清除（恢复按音色描述合成）
+    #[schema(max_length = 32)]
+    pub preset_voice: Option<String>,
+    /// 锁定后重新生成与增量更新跳过该角色，只允许手动编辑
+    pub locked: Option<bool>,
+}
+
 #[derive(serde::Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TtsCharacterSource {
@@ -86,6 +114,10 @@ pub struct TtsCharacter {
     pub first: i64,
     pub last: i64,
     pub sources: Vec<TtsCharacterSource>,
+    /// 手动锁定：重新生成与增量更新跳过该角色
+    pub locked: Option<bool>,
+    /// 手动指定的 MiMo 预设音色；None 表示按音色描述合成
+    pub preset_voice: Option<String>,
 }
 
 #[derive(serde::Serialize, ToSchema)]
@@ -196,6 +228,72 @@ async fn get_cast(
     Path(book_id): Path<String>,
 ) -> Result<Json<Value>, Problem> {
     Ok(Json(state.tts_service.cast_json(&user.ns, &book_id).await?))
+}
+
+#[utoipa::path(
+    patch, path = "/v1/books/{bookId}/tts/cast/characters/{characterId}", tag = "tts", operation_id = "updateTtsCharacter",
+    params(("bookId" = String, Path), ("characterId" = String, Path)),
+    request_body = TtsCharacterPatch,
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    responses((status = 200, body = TtsCastManifest), (status = 404, body = Problem, content_type = "application/problem+json"), (status = 422, body = Problem, content_type = "application/problem+json"))
+)]
+async fn update_character(
+    State(state): State<AppState>,
+    V1User(user): V1User,
+    Path((book_id, character_id)): Path<(String, String)>,
+    V1Json(request): V1Json<TtsCharacterPatch>,
+) -> Result<Json<Value>, Problem> {
+    let voice_description = match request.voice_description {
+        Some(value) => {
+            let trimmed = value.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(Problem::new(ErrorCode::ValidationFailed)
+                    .detail("音色描述不能为空；改用预设音色请传 presetVoice"));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+    let preset_voice = match request.preset_voice {
+        Some(value) => {
+            let trimmed = value.trim().to_string();
+            if !trimmed.is_empty() && !MIMO_PRESET_VOICES.contains(&trimmed.as_str()) {
+                return Err(Problem::new(ErrorCode::ValidationFailed)
+                    .detail(format!("预设音色只支持：{}", MIMO_PRESET_VOICES.join("、"))));
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+    let aliases = request.aliases.map(|items| {
+        let mut cleaned: Vec<String> = Vec::new();
+        for item in items {
+            let trimmed = item.trim().to_string();
+            if !trimmed.is_empty() && !cleaned.contains(&trimmed) {
+                cleaned.push(trimmed);
+            }
+        }
+        cleaned
+    });
+    if let Some(aliases) = aliases.as_ref() {
+        if aliases.len() > 20 || aliases.iter().any(|item| item.chars().count() > 32) {
+            return Err(Problem::new(ErrorCode::ValidationFailed)
+                .detail("别名最多 20 个，每个不超过 32 字"));
+        }
+    }
+    let update = CharacterUpdate {
+        voice_description,
+        gender: request.gender,
+        age: request.age,
+        aliases,
+        preset_voice,
+        locked: request.locked,
+    };
+    let cast = state
+        .tts_service
+        .update_character(&user.ns, &book_id, &character_id, update)
+        .await?;
+    Ok(Json(cast))
 }
 
 #[utoipa::path(

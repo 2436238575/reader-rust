@@ -8897,6 +8897,11 @@ components:
         last:
           type: integer
           format: int64
+        locked:
+          type:
+          - boolean
+          - 'null'
+          description: 手动锁定：重新生成与增量更新跳过该角色
         name:
           type: string
         performanceHints:
@@ -8905,6 +8910,11 @@ components:
             type: string
         personality:
           type: string
+        presetVoice:
+          type:
+          - string
+          - 'null'
+          description: 手动指定的 MiMo 预设音色；None 表示按音色描述合成
         sources:
           type: array
           items:
@@ -8915,6 +8925,53 @@ components:
           minimum: 0
         voiceDescription:
           type: string
+    TtsCharacterPatch:
+      type: object
+      description: 角色表单字段手动更新；全部字段可选，只更新给出的项。
+      properties:
+        age:
+          type:
+          - string
+          - 'null'
+          default: null
+          maxLength: 32
+        aliases:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: 别名整组替换
+          default: null
+          maxItems: 20
+        gender:
+          type:
+          - string
+          - 'null'
+          default: null
+          maxLength: 32
+        locked:
+          type:
+          - boolean
+          - 'null'
+          description: 锁定后重新生成与增量更新跳过该角色，只允许手动编辑
+          default: null
+        presetVoice:
+          type:
+          - string
+          - 'null'
+          description: MiMo 预设音色；空串清除（恢复按音色描述合成）
+          default: null
+          maxLength: 32
+        voiceDescription:
+          type:
+          - string
+          - 'null'
+          description: 基准音色描述；给出时重算描述版本让旧章节音频显示过期
+          default: null
+          maxLength: 2000
+          minLength: 1
+      additionalProperties: false
     TtsCharacterSource:
       type: object
       required:

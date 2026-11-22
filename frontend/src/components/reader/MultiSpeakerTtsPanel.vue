@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, shallowRef, toRef, watch } from 'vue'
+import { updateTtsCharacter, type TtsCharacterPatch } from '../../api/tts'
 import { useMultiSpeakerTts } from '../../composables/useMultiSpeakerTts'
 import type { ThemePreset } from '../../utils/readerTheme'
 import MultiSpeakerPlayer from './MultiSpeakerPlayer.vue'
@@ -107,6 +108,27 @@ defineExpose({
   togglePlayback: tts.togglePlayback,
   stopPlayback: tts.stopPlayback,
 })
+
+const savingCharacter = shallowRef(false)
+
+/** 手动维护角色表：保存后 castVersion 推进，既有章节音频据此显示过期 */
+async function onCharacterUpdate(characterId: string, patch: TtsCharacterPatch) {
+  const bookId = props.bookId
+  if (!bookId || savingCharacter.value) return
+  savingCharacter.value = true
+  tts.clearMessages()
+  try {
+    tts.cast.value = await updateTtsCharacter(bookId, characterId, patch)
+    tts.notice.value = '角色已更新；音色变化后需重新生成对应章节音频'
+  } catch (cause) {
+    tts.error.value =
+      cause instanceof Error && cause.message.trim()
+        ? cause.message
+        : '角色更新失败，请稍后重试'
+  } finally {
+    savingCharacter.value = false
+  }
+}
 </script>
 
 <template>
@@ -245,7 +267,12 @@ defineExpose({
         </details>
 
         <div v-if="tts.castLoading.value" class="empty-state">正在读取角色表…</div>
-        <TtsCharacterList v-else-if="tts.cast.value" :characters="tts.cast.value.characters" />
+        <TtsCharacterList
+          v-else-if="tts.cast.value"
+          :characters="tts.cast.value.characters"
+          :saving="savingCharacter"
+          @update="onCharacterUpdate"
+        />
       </div>
     </template>
   </TtsPanelShell>
