@@ -468,3 +468,50 @@ def test_analyze_gate_accepts_narrator_segments(tmp_path, monkeypatch):
     assert result["gate"]["status"] == "passed", result["gate"]
     speakers = {segment["speaker"] for segment in result["segments"]}
     assert speakers == {"旁白"}
+
+
+# ─── 章节名播报段 ───
+
+
+def _span(index: int, speaker: str = "旁白", text: str = "正文。"):
+    from tts_worker.tts_spans import Span
+
+    return Span(
+        span=index, start=index, end=index, text=text, speaker=speaker,
+        voice="白桦", kind="叙述", tone="平静", is_quote=False,
+    )
+
+
+def test_prepend_chapter_title_inserts_narrator_head_and_renumbers():
+    from tts_worker.tts_spans import prepend_chapter_title
+
+    spans = [_span(0), _span(1)]
+    result = prepend_chapter_title(spans, number=7, title="暗之奈落", narrator_voice="白桦")
+    assert len(result) == 3
+    head = result[0]
+    assert head.text == "第7章 暗之奈落"
+    assert head.speaker == "旁白" and head.voice == "白桦"
+    assert (head.start, head.end) == (0, 0)
+    # 序号整体重排，正文段保持原有顺序
+    assert [item.span for item in result] == [0, 1, 2]
+    assert result[1].text == "正文。" and result[2].text == "正文。"
+
+
+def test_prepend_chapter_title_skips_empty_title_or_spans():
+    from tts_worker.tts_spans import prepend_chapter_title
+
+    same = [_span(0)]
+    assert prepend_chapter_title(same, 7, "  ", "白桦") is same
+    assert prepend_chapter_title([], 7, "标题", "白桦") == []
+
+
+def test_chapter_title_text_never_doubles_chapter_number():
+    from tts_worker.tts_spans import chapter_title_text
+
+    # 无前缀的标题补章号
+    assert chapter_title_text(7, "暗之奈落") == "第7章 暗之奈落"
+    # 标题本身带「第N章」前缀（网文双前缀命名经导出后常见）就原样使用
+    assert chapter_title_text(300, "第300章 矛盾的小橙") == "第300章 矛盾的小橙"
+    # 序章等无编号段原样播报，不拼「第0章」前缀
+    assert chapter_title_text(0, "序章 影") == "序章 影"
+    assert chapter_title_text(9001, "终章 梦") == "终章 梦"

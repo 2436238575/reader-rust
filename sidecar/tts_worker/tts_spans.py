@@ -42,7 +42,9 @@ from mimo_tts import (  # noqa: E402
     wav_info,
 )
 from tts_eval import (  # noqa: E402
+    CHAPTER_RE,
     PRONOUNS,
+    SECTION_RE,
     TONES,
     Character,
     alias_map,
@@ -609,6 +611,42 @@ def resolve_voice_plan(
     return span_voice, "preset", {"model": model, "voice": span_voice}
 
 
+def chapter_title_text(number: int, title: str) -> str:
+    """章节名播报文本：标题本身已带「第N章」前缀（部分网文章节命名如此，
+    Rust 导出还会再拼一层章号形成双前缀）就原样使用，不重复加章号。"""
+    stripped = title.strip()
+    if CHAPTER_RE.match(stripped) or SECTION_RE.match(stripped):
+        return stripped
+    return f"第{number}章 {stripped}"
+
+
+def prepend_chapter_title(
+    spans: list[Span], number: int, title: str, narrator_voice: str
+) -> list[Span]:
+    """片段清单头部插入章节名播报段（旁白音色）。
+
+    在 merge 之后插入：与首个旁白正文段保持独立请求，标题念完有
+    段间静音；`start/end` 置 0 表示不属于正文段落索引。
+    """
+    if not title.strip() or not spans:
+        return spans
+    head = Span(
+        span=0,
+        start=0,
+        end=0,
+        text=chapter_title_text(number, title),
+        speaker="旁白",
+        voice=narrator_voice,
+        kind="叙述",
+        tone="平静",
+        is_quote=False,
+    )
+    result = [head, *spans]
+    for position, item in enumerate(result):
+        item.span = position
+    return result
+
+
 def run(args: argparse.Namespace) -> int:
     env = use_text_profile(load_env(Path(args.env)), "simple")
     api_key = env.get("AI_SPEECH_API_KEY", "").strip()
@@ -728,6 +766,10 @@ def run(args: argparse.Namespace) -> int:
         print("严格 design 模式拒绝复问回退，请先复核说话人", file=sys.stderr)
         return 2
     merged = limit_span_length(merge_spans(spans), args.max_span_chars)
+    # 章节名用旁白音色播报，作为整章音频的第一段
+    merged = prepend_chapter_title(
+        merged, number, chapter.title, voice_map.get("旁白", args.narrator_voice)
+    )
     missing_design: list[str] = []
     if design_voices:
         missing_design = sorted(
