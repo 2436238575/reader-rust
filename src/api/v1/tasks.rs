@@ -663,6 +663,7 @@ pub enum TaskResultResponse {
     Prefetch(PrefetchSummary),
     SourceTest(SourceTestResult),
     SourceImport(SourceImportResult),
+    ShelfToc(crate::service::shelf_toc_service::ShelfTocSummary),
 }
 
 /// 任务结果（按 kind 解释；search 去重后分页，prefetch-cache 返回摘要）。
@@ -704,6 +705,7 @@ pub async fn get_task_result(
         TaskResultPayload::Prefetch(summary) => TaskResultResponse::Prefetch(summary),
         TaskResultPayload::SourceTest(summary) => TaskResultResponse::SourceTest(summary),
         TaskResultPayload::SourceImport(summary) => TaskResultResponse::SourceImport(summary),
+        TaskResultPayload::ShelfToc(summary) => TaskResultResponse::ShelfToc(summary),
     };
     json_with_etag(&response, &headers)
 }

@@ -328,3 +328,10 @@ goal 执行中遇到「决策表与 spec 都沉默」的问题时，按 §5.4 �
 - **命中映射**：书源给的章节地址先与目录登记表精确比对，取不到地址时按章节标题精确匹配；映射不到的命中丢弃，全部映射失败时按「目录未加载」处理并转缓存回退（否则用户会误以为全书没有该词）。
 - **抓取层内置重试关闭**（仅全文搜索路径）：`RequestSpec.retry` 默认 2，叠加外层 5 次退避会把一次失败放大到 18 个请求；该路径显式设 0，由服务层统一退避。
 - **分页加载，不截断**：响应带 `hasMore` / `nextCursor`，客户端把游标回传 `cursor` 继续取（评论面板同款「加载更多」，滚动到底自动触发）。书源模式用 `nextOffsetRule` 求值游标并回传给 `{{nextOffset}}`（`count = limit × 3`，上限 200），未声明时自动识别 `nextOffset` / `next_offset`（兼容旧导入），游标不前进就停止防循环。**单章命中不再压成 3 条**，书源返回多少片段就展示多少。缓存回退/无规则模式用「有效版本清单下标」当游标，单页仍受 5000 章 / 50MB / 10s 预算限制，未扫完的章节下一页继续，不重不漏。书源翻页途中失败会回退缓存并从第 0 页重来（`fallback=true`，前端替换结果集）。
+
+## 2026-11-28 书架目录主动/自动更新
+
+- **手动更新走任务子系统**：`POST /v1/me/shelf:refresh-toc`（body `{bookIds?}`，空=全架）返回 202 + `kind=shelf-toc-update` 的 `TaskView`，进度单位 `book`；结果摘要 `ShelfTocSummary` 记录 requested/updated/unchanged/failed/skipped 与前 5 条错误。复用 `/v1/tasks` 的 SSE/轮询/取消，前端「更新目录」按钮显示 `done/total` 并在完成后重拉书架。
+- **自动更新是服务端周期任务**：`SHELF_AUTO_UPDATE_INTERVAL_SECS`（默认 6h，0 关闭）同时作为过期阈值；每轮枚举账号，只刷新 `lastCheckTime` 超过该周期的网络书。自动轮与手动任务共用一把进程内更新锁，自动轮用 `try_lock` 跳过而不是排队，避免手动操作卡在自动任务后面。
+- **目录刷新只接受完整非空结果**：新增 `BookService::refresh_chapter_list`，空目录或 `complete=false`（MAX_TOC_PAGES/熔断）直接报错并保留旧登记。自动更新不能因为上游一次空响应把书架目录清空；旧的 `getChapterList refresh=1` 语义不变。
+- **元数据回落书架快照**：成功后更新 `latestChapterTitle` / `totalChapterNum` / `lastCheckTime`；章节登记表整表替换沿用既有 refresh 语义（换源/目录重排时 index 可能变化，这是刷新目录的固有代价）。

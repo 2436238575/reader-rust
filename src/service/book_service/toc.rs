@@ -103,6 +103,37 @@ impl BookService {
         Ok(chapters)
     }
 
+    /// 显式刷新目录（书架批量更新用）：只有完整且非空才整表替换。
+    ///
+    /// 上游异常、返回空目录或目录未抓全（`MAX_TOC_PAGES` / 熔断）时保留旧登记
+    /// 并返回错误——自动更新不能因为一次抖动把书架目录清空。
+    pub async fn refresh_chapter_list(
+        &self,
+        user_ns: &str,
+        book_id: &str,
+        source: &BookSource,
+        toc_url: &str,
+    ) -> Result<Vec<BookChapter>, AppError> {
+        let (chapters, _, complete) = self
+            .get_chapter_list_with_pagination(user_ns, source, toc_url)
+            .await?;
+        if chapters.is_empty() {
+            return Err(AppError::Upstream {
+                status: 0,
+                message: "上游目录为空，已保留旧目录".to_string(),
+            });
+        }
+        if !complete {
+            return Err(AppError::Upstream {
+                status: 0,
+                message: "目录未抓全，已保留旧目录".to_string(),
+            });
+        }
+        self.store_chapter_list(user_ns, book_id, &chapters, complete)
+            .await?;
+        Ok(chapters)
+    }
+
     /// Get first page of chapters and pagination info for background fetching
     pub async fn get_chapter_list_first_page(
         &self,

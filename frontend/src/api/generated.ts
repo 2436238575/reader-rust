@@ -1266,6 +1266,27 @@ export interface paths {
         patch: operations["reorderShelf"];
         trace?: never;
     };
+    "/v1/me/shelf:refresh-toc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 主动更新书架目录：后台任务逐本刷新，进度走 `/v1/tasks/{id}` 的事件流。
+         * @description 只更新网络书；本地书、已移出书架、未绑定书源等计入 `skipped`。上游异常、
+         *     空目录或目录未抓全时保留旧目录，计入 `failed`。
+         */
+        post: operations["refreshShelfToc"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/stats": {
         parameters: {
             query?: never;
@@ -3655,6 +3676,39 @@ export interface components {
             /** @default null */
             name: string | null;
         };
+        ShelfTocRefreshRequest: {
+            /**
+             * @description 要更新的书籍；省略或空数组表示整个书架
+             * @default null
+             */
+            bookIds: string[] | null;
+        };
+        ShelfTocSummary: {
+            /** @description 失败原因（最多 5 条） */
+            errors?: string[];
+            /** Format: int32 */
+            failed: number;
+            /**
+             * Format: int32
+             * @description 本轮选中的书数
+             */
+            requested: number;
+            /**
+             * Format: int32
+             * @description 本地书/已移出书架/未绑定书源等
+             */
+            skipped: number;
+            /**
+             * Format: int32
+             * @description 目录正常但没有新增章节
+             */
+            unchanged: number;
+            /**
+             * Format: int32
+             * @description 有新章节
+             */
+            updated: number;
+        };
         ShelfWriteResult: {
             bookId: string;
         };
@@ -3800,7 +3854,7 @@ export interface components {
             items: components["schemas"]["SearchBook"][];
         };
         /** @enum {string} */
-        TaskKind: "search" | "explore" | "source-test" | "source-import" | "prefetch-cache" | "chapter-import" | "ai-generate" | "ai-chat" | "tts-cast" | "tts-chapter";
+        TaskKind: "search" | "explore" | "source-test" | "source-import" | "prefetch-cache" | "chapter-import" | "ai-generate" | "ai-chat" | "tts-cast" | "tts-chapter" | "shelf-toc-update";
         /** @description 任务列表（`GET /v1/tasks`）。 */
         TaskPage: {
             items: components["schemas"]["TaskView"][];
@@ -3834,7 +3888,7 @@ export interface components {
             truncated: boolean;
         };
         /** @description 任务结果：search 是结果分页，其余 kind 是各自的摘要。 */
-        TaskResultResponse: components["schemas"]["TaskResultPage"] | components["schemas"]["PrefetchSummary"] | components["schemas"]["SourceTestResult"] | components["schemas"]["SourceImportResult"];
+        TaskResultResponse: components["schemas"]["TaskResultPage"] | components["schemas"]["PrefetchSummary"] | components["schemas"]["SourceTestResult"] | components["schemas"]["SourceImportResult"] | components["schemas"]["ShelfTocSummary"];
         /** @enum {string} */
         TaskState: "queued" | "running" | "cancelling" | "succeeded" | "failed" | "cancelled";
         /** @description 任务资源（`GET /v1/tasks/{id}` 的响应）。 */
@@ -8156,6 +8210,50 @@ export interface operations {
             };
             /** @description 空数组 / 重复 id / 非法 id / 集合与当前书架不一致 */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    refreshShelfToc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShelfTocRefreshRequest"];
+            };
+        };
+        responses: {
+            /** @description 任务已入队；`Location` 指向 `/v1/tasks/{id}` */
+            202: {
+                headers: {
+                    /** @description 任务资源地址 */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskView"];
+                };
+            };
+            /** @description bookIds 非法或书架为空 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description 并发任务超限，带 Retry-After */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

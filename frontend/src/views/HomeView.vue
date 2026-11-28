@@ -40,6 +40,28 @@
           <button
             class="btn shelf-btn"
             type="button"
+            title="更新书架目录"
+            aria-label="更新书架目录"
+            :disabled="shelfTocUpdating"
+            @click="handleRefreshShelfToc"
+          >
+            <svg
+              :class="{ spinning: shelfTocUpdating }"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+            >
+              <path d="M21 12a9 9 0 1 1-3-6.7" />
+              <path d="M21 3v6h-6" />
+            </svg>
+            <span class="shelf-btn-label">{{
+              shelfTocUpdating ? shelfTocProgress || '更新中' : '更新目录'
+            }}</span>
+          </button>
+          <button
+            class="btn shelf-btn"
+            type="button"
             title="导入本地书"
             aria-label="导入本地书"
             @click="triggerLocalBookUpload"
@@ -195,7 +217,9 @@ import { useBookshelfStore } from '../stores/bookshelf'
 import { useReaderContentStore } from '../stores/readerContent'
 import { useAppStore } from '../stores/app'
 import { useOpenBook } from '../composables/useOpenBook'
-import { uploadEpubBook, uploadTxtBook } from '../api/bookshelf'
+import { uploadEpubBook, uploadTxtBook, refreshShelfToc, asShelfTocSummary } from '../api/bookshelf'
+import { runTask } from '../api/tasks'
+import { isLocalBook } from '../utils/localBook'
 import BookGrid from '../components/BookGrid.vue'
 import BookDetailModal from '../components/BookDetailModal.vue'
 import GroupSelectModal from '../components/bookshelf/GroupSelectModal.vue'
@@ -214,6 +238,8 @@ const showGroupManager = ref(false)
 const selectedBook = ref<Book | SearchBook | null>(null)
 const localBookFileInputRef = ref<HTMLInputElement | null>(null)
 const localBookUploading = ref(false)
+const shelfTocUpdating = ref(false)
+const shelfTocProgress = ref('')
 
 // 保活恢复时 Chromium 已丢失内部滚动位置，手动回填
 const shelfScrollRef = ref<HTMLElement>()
@@ -249,6 +275,69 @@ onActivated(async () => {
 function triggerLocalBookUpload() {
   if (localBookUploading.value) return
   localBookFileInputRef.value?.click()
+}
+
+/** 主动更新书架目录：后台任务逐本刷新，完成后重拉书架元数据。 */
+async function handleRefreshShelfToc() {
+  if (shelfTocUpdating.value) return
+  const networkBooks = shelfStore.books.filter((book) => !isLocalBook(book))
+  if (!networkBooks.length) {
+    appStore.showToast('书架里没有可更新的网络书', 'warning')
+    return
+  }
+  if (!confirm(`将更新 ${networkBooks.length} 本书的目录，可能需要一段时间，是否继续？`)) {
+    return
+  }
+  shelfTocUpdating.value = true
+  shelfTocProgress.value = '准备中'
+  let problemMessage = ''
+  try {
+    const bookIds = networkBooks
+      .map((book) => book.bookId)
+      .filter((id): id is string => Boolean(id))
+    // 接口对显式 bookIds 有 1000 上限；超大书架直接省略，让服务端按全架选
+    const task = await refreshShelfToc(bookIds.length > 1000 ? undefined : bookIds)
+    runTask(task, {
+      cancelOnClose: false,
+      onProgress: (progress) => {
+        shelfTocProgress.value = progress.total
+          ? `${progress.done}/${progress.total}`
+          : '更新中'
+      },
+      onError: (problem) => {
+        problemMessage = problem.detail || problem.title || ''
+      },
+      onDone: async (state, result) => {
+        shelfTocUpdating.value = false
+        shelfTocProgress.value = ''
+        if (state === 'succeeded') {
+          const summary = asShelfTocSummary(result)
+          shelfStore.markShelfDirty()
+          await shelfStore.fetchBooks().catch(() => undefined)
+          const parts: string[] = []
+          if (summary) {
+            if (summary.updated) parts.push(`有更新 ${summary.updated} 本`)
+            if (summary.unchanged) parts.push(`无变化 ${summary.unchanged} 本`)
+            if (summary.failed) parts.push(`失败 ${summary.failed} 本`)
+            if (summary.skipped) parts.push(`跳过 ${summary.skipped} 本`)
+            if (summary.failed && summary.errors?.[0]) parts.push(summary.errors[0])
+          }
+          appStore.showToast(
+            parts.length ? `目录更新完成：${parts.join('，')}` : '目录更新完成',
+            summary?.failed ? 'warning' : 'success'
+          )
+        } else if (state === 'cancelled') {
+          appStore.showToast('目录更新已取消', 'warning')
+        } else {
+          appStore.showToast(problemMessage || '目录更新失败', 'error')
+        }
+      },
+    })
+  } catch (error) {
+    shelfTocUpdating.value = false
+    shelfTocProgress.value = ''
+    appStore.showToast((error as Error)?.message || '目录更新失败', 'error')
+  }
 }
 
 async function handleLocalBookFileChange(event: Event) {

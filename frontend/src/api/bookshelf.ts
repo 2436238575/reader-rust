@@ -248,6 +248,23 @@ export function saveShelfOrder(bookIds: string[]) {
     .then(() => undefined)
 }
 
+/** 书架目录更新任务（后台任务，进度走 /v1/tasks 事件流）。 */
+export function refreshShelfToc(bookIds?: string[]) {
+  return http
+    .post<components['schemas']['TaskView']>(
+      '/me/shelf:refresh-toc',
+      bookIds?.length ? { bookIds } : {},
+      { baseURL: API_V1_BASE }
+    )
+    .then((r) => r.data)
+}
+
+/** 任务结果窄化：书架目录更新摘要。 */
+export function asShelfTocSummary(value: unknown) {
+  const result = value as components['schemas']['ShelfTocSummary'] | null
+  return result && typeof result.requested === 'number' ? result : null
+}
+
 /**
  * 上传本地书（v1）：TXT/EPUB 按扩展名分派（`.epub` 走 EPUB，其余按 TXT），
  * 响应是不带包装的 Book（已分配 bookId 且已在书架）。

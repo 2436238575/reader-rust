@@ -148,6 +148,7 @@ src/
                           fulltext_search 书内全文搜索：书源检索优先、5 次退避重试、缓存回退）
     chapter_content_service.rs 正文池与版本时间线：sha256 去重、zstd 压缩、版本追加、
                           最新指针、每用户版本选择、24h 回源判定、批量分块事务写入
+    shelf_toc_service.rs   书架目录主动/自动更新：批量任务、周期扫描、完整目录保护
     image_service.rs       图片管道：id 映射 + HEIC→JPEG + 永久缓存 + 回源自愈
                           + ?w= 按宽度派生缓存 + Accept 协商有损 webp（load_variant）
     chapter_diff_service.rs 章节版本 diff：进程内 imara-diff（git 同款 Histogram 算法）

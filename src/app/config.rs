@@ -66,6 +66,12 @@ pub struct AppConfig {
     pub user_book_limit: u32,
     /// 全局本地上传上限，`0` 表示不限制。
     pub user_local_book_limit: u32,
+    /// 书架目录自动更新周期（秒），默认 6 小时；`0` 关闭。
+    ///
+    /// 后台每隔该周期扫一次全部账号的书架，只刷新「上次检查时间」超过周期的
+    /// 网络书（本地书跳过）。上游异常、空目录或目录未抓全时保留旧目录，
+    /// 不因一次抖动把书架目录清空。手动「更新目录」不受该值影响。
+    pub shelf_auto_update_interval_secs: u64,
     /// 任务工作器（搜索/预下载等）的全局出站并发上限，默认 32；`0` 按默认值处理。
     ///
     /// 任务跑在后台 tokio task 里，不经过入站并发层；多个任务叠加时用一个
@@ -179,6 +185,7 @@ impl Default for AppConfig {
             admin_password: String::new(),
             user_book_limit: 2000,
             user_local_book_limit: 0,
+            shelf_auto_update_interval_secs: 6 * 3600,
             task_outbound_concurrency: 32,
             content_revalidate_ttl_secs: 24 * 3600,
             cache_cover_limit_bytes: 256 * 1024 * 1024,
@@ -248,6 +255,10 @@ pub fn load() -> anyhow::Result<AppConfig> {
         .set_default(
             "user_local_book_limit",
             defaults.user_local_book_limit as i64,
+        )?
+        .set_default(
+            "shelf_auto_update_interval_secs",
+            defaults.shelf_auto_update_interval_secs as i64,
         )?
         .set_default(
             "task_outbound_concurrency",

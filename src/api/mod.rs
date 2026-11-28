@@ -26,6 +26,8 @@ pub struct AppState {
     pub auth: AuthState,
     pub book_service: Arc<BookService>,
     pub book_source_service: Arc<BookSourceService>,
+    /// 书架目录主动/自动更新（共用一把更新锁）
+    pub shelf_toc_service: Arc<crate::service::shelf_toc_service::ShelfTocService>,
     pub user_service: Arc<UserService>,
     pub book_group_service: Arc<BookGroupService>,
     pub local_txt_book_service: Arc<LocalTxtBookService>,

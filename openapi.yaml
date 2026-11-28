@@ -3603,6 +3603,48 @@ paths:
       security:
       - cookieAuth: []
       - bearerAuth: []
+  /v1/me/shelf:refresh-toc:
+    post:
+      tags:
+      - me
+      summary: 主动更新书架目录：后台任务逐本刷新，进度走 `/v1/tasks/{id}` 的事件流。
+      description: |-
+        只更新网络书；本地书、已移出书架、未绑定书源等计入 `skipped`。上游异常、
+        空目录或目录未抓全时保留旧目录，计入 `failed`。
+      operationId: refreshShelfToc
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShelfTocRefreshRequest'
+        required: true
+      responses:
+        '202':
+          description: 任务已入队；`Location` 指向 `/v1/tasks/{id}`
+          headers:
+            Location:
+              schema:
+                type: string
+              description: 任务资源地址
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskView'
+        '422':
+          description: bookIds 非法或书架为空
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: 并发任务超限，带 Retry-After
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - cookieAuth: []
+      - bearerAuth: []
   /v1/me/stats:
     get:
       tags:
@@ -8393,6 +8435,57 @@ components:
           - 'null'
           default: null
       additionalProperties: false
+    ShelfTocRefreshRequest:
+      type: object
+      properties:
+        bookIds:
+          type:
+          - array
+          - 'null'
+          items:
+            type: string
+          description: 要更新的书籍；省略或空数组表示整个书架
+          default: null
+          maxItems: 1000
+      additionalProperties: false
+    ShelfTocSummary:
+      type: object
+      required:
+      - requested
+      - updated
+      - unchanged
+      - failed
+      - skipped
+      properties:
+        errors:
+          type: array
+          items:
+            type: string
+          description: 失败原因（最多 5 条）
+        failed:
+          type: integer
+          format: int32
+          minimum: 0
+        requested:
+          type: integer
+          format: int32
+          description: 本轮选中的书数
+          minimum: 0
+        skipped:
+          type: integer
+          format: int32
+          description: 本地书/已移出书架/未绑定书源等
+          minimum: 0
+        unchanged:
+          type: integer
+          format: int32
+          description: 目录正常但没有新增章节
+          minimum: 0
+        updated:
+          type: integer
+          format: int32
+          description: 有新章节
+          minimum: 0
     ShelfWriteResult:
       type: object
       required:
@@ -8736,6 +8829,7 @@ components:
       - ai-chat
       - tts-cast
       - tts-chapter
+      - shelf-toc-update
     TaskPage:
       type: object
       description: 任务列表（`GET /v1/tasks`）。
@@ -8822,6 +8916,7 @@ components:
       - $ref: '#/components/schemas/PrefetchSummary'
       - $ref: '#/components/schemas/SourceTestResult'
       - $ref: '#/components/schemas/SourceImportResult'
+      - $ref: '#/components/schemas/ShelfTocSummary'
       description: 任务结果：search 是结果分页，其余 kind 是各自的摘要。
     TaskState:
       type: string

@@ -582,6 +582,17 @@ impl UserService {
         Ok(row)
     }
 
+    /// 全部账号的命名空间（`user_<uid>`）：书库目录自动更新按账号逐个扫。
+    pub async fn list_user_namespaces(&self) -> Result<Vec<String>, AppError> {
+        let rows: Vec<(i64,)> = sqlx::query_as("SELECT uid FROM users ORDER BY uid")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(uid,)| crate::auth::middleware::user_ns_of(uid))
+            .collect())
+    }
+
     /// 对外返回的用户信息：不含任何凭据。
     fn format_user(&self, user: &User) -> Value {
         serde_json::json!({

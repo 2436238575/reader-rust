@@ -23,6 +23,7 @@
 
 use crate::api::problem::{ErrorCode, Problem};
 use crate::model::search::SearchBook;
+use crate::service::shelf_toc_service::ShelfTocSummary;
 use crate::util::time::{now_ts, rfc3339_secs};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -66,6 +67,7 @@ pub enum TaskKind {
     AiChat,
     TtsCast,
     TtsChapter,
+    ShelfTocUpdate,
 }
 
 impl TaskKind {
@@ -79,6 +81,7 @@ impl TaskKind {
                 | Self::SourceImport
                 | Self::TtsCast
                 | Self::TtsChapter
+                | Self::ShelfTocUpdate
         )
     }
 }
@@ -198,6 +201,7 @@ pub enum TaskResultPayload {
     Prefetch(PrefetchSummary),
     SourceTest(SourceTestResult),
     SourceImport(SourceImportResult),
+    ShelfToc(ShelfTocSummary),
 }
 
 /// 任务资源（`GET /v1/tasks/{id}` 的响应）。
@@ -286,6 +290,8 @@ struct Entry {
     /// source-test / source-import 的摘要结果
     source_test_result: Option<SourceTestResult>,
     source_import_result: Option<SourceImportResult>,
+    /// shelf-toc-update 的摘要结果
+    shelf_toc_summary: Option<ShelfTocSummary>,
     finished_epoch: Option<i64>,
 }
 
@@ -482,6 +488,7 @@ impl TaskService {
                 prefetch_summary: None,
                 source_test_result: None,
                 source_import_result: None,
+                shelf_toc_summary: None,
                 finished_epoch: None,
             },
         );
@@ -940,6 +947,16 @@ impl TaskService {
         entry.source_import_result = Some(result);
     }
 
+    /// 写入书架目录更新的摘要结果（worker 结束时调用）。
+    pub fn set_shelf_toc_summary(&self, id: &str, summary: ShelfTocSummary) {
+        let mut inner = self.lock();
+        let Some(entry) = inner.tasks.get_mut(id) else {
+            return;
+        };
+        entry.view.result_href = Some(format!("/v1/tasks/{id}/result"));
+        entry.shelf_toc_summary = Some(summary);
+    }
+
     /// 结果分页（按任务 kind 解释）：search 走结果集游标，其余 kind 返回摘要。
     pub fn result_payload(
         &self,
@@ -989,6 +1006,17 @@ impl TaskService {
                     .filter(|entry| entry.owner_ns == owner_ns)?;
                 Some(Ok(TaskResultPayload::SourceImport(
                     entry.source_import_result.clone().unwrap_or_default(),
+                )))
+            }
+            TaskKind::ShelfTocUpdate => {
+                let mut inner = self.lock();
+                prune(&mut inner, now_ts(), self.ttl_secs);
+                let entry = inner
+                    .tasks
+                    .get(id)
+                    .filter(|entry| entry.owner_ns == owner_ns)?;
+                Some(Ok(TaskResultPayload::ShelfToc(
+                    entry.shelf_toc_summary.clone().unwrap_or_default(),
                 )))
             }
             // 其余 kind 暂时沿用搜索结果分页；铺开新 kind 时在这里分支

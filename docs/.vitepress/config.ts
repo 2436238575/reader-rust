@@ -57,6 +57,7 @@ export default defineConfig({
             { text: '评论（章评/段评）', link: '/api/review' },
             { text: '缓存管理', link: '/api/cache' },
             { text: '书架分组', link: '/api/book-group' },
+            { text: '书架目录更新', link: '/api/shelf' },
             { text: '书签', link: '/api/bookmark' },
             { text: '替换规则', link: '/api/replace-rule' },
             { text: '账号', link: '/api/user' },

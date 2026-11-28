@@ -14,6 +14,7 @@ use crate::api::problem::{ErrorCode, FieldIssue, Problem};
 use crate::api::v1::{V1Json, V1User};
 use crate::api::AppState;
 use crate::model::book::Book;
+use crate::service::task_service::{TaskKind, TaskProgress, TaskService, TaskState, TaskView};
 use crate::storage::db::repo::RegisterBook;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -22,6 +23,9 @@ use axum::routing::{get, patch, post, put};
 use axum::Router;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use utoipa::ToSchema;
 
 /// 「最近阅读时间」刷新节流：窗口内的重复保存不改动时间戳。
@@ -39,6 +43,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/v1/me/shelf:batchDelete", post(batch_remove_from_shelf))
         .route("/v1/me/shelf:order", patch(reorder_shelf))
+        .route("/v1/me/shelf:refresh-toc", post(refresh_shelf_toc))
         .route("/v1/books/{bookId}/source", put(change_source))
         .route("/v1/books/{bookId}", get(get_book).patch(patch_book))
 }
@@ -1201,6 +1206,174 @@ pub async fn get_shelf_item(
         HeaderValue::from_static("private, no-cache"),
     );
     Ok(response)
+}
+
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct ShelfTocRefreshRequest {
+    /// 要更新的书籍；省略或空数组表示整个书架
+    #[schema(max_items = 1000)]
+    pub book_ids: Option<Vec<String>>,
+}
+
+/// 主动更新书架目录：后台任务逐本刷新，进度走 `/v1/tasks/{id}` 的事件流。
+///
+/// 只更新网络书；本地书、已移出书架、未绑定书源等计入 `skipped`。上游异常、
+/// 空目录或目录未抓全时保留旧目录，计入 `failed`。
+#[utoipa::path(
+    post,
+    path = "/v1/me/shelf:refresh-toc",
+    tag = "me",
+    operation_id = "refreshShelfToc",
+    request_body = ShelfTocRefreshRequest,
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    responses(
+        (status = 202, description = "任务已入队；`Location` 指向 `/v1/tasks/{id}`", body = TaskView, headers(("Location" = String, description = "任务资源地址"))),
+        (status = 422, description = "bookIds 非法或书架为空", body = Problem, content_type = "application/problem+json"),
+        (status = 429, description = "并发任务超限，带 Retry-After", body = Problem, content_type = "application/problem+json"),
+    )
+)]
+pub async fn refresh_shelf_toc(
+    State(state): State<AppState>,
+    V1User(user): V1User,
+    V1Json(body): V1Json<ShelfTocRefreshRequest>,
+) -> Result<
+    (
+        StatusCode,
+        [(header::HeaderName, String); 1],
+        Json<TaskView>,
+    ),
+    Problem,
+> {
+    const MAX_BOOKS: usize = 1000;
+    let shelf = state
+        .book_service
+        .get_bookshelf(&user.ns)
+        .await
+        .map_err(Problem::from)?;
+    if shelf.is_empty() {
+        return Err(Problem::new(ErrorCode::ValidationFailed).detail("书架为空，没有可更新的书"));
+    }
+    let requested = body.book_ids.unwrap_or_default();
+    if requested.len() > MAX_BOOKS {
+        return Err(Problem::new(ErrorCode::ValidationFailed)
+            .detail(format!("bookIds 最多 {MAX_BOOKS} 个")));
+    }
+    let shelf_ids: HashSet<&str> = shelf
+        .iter()
+        .filter_map(|book| book.book_id.as_deref())
+        .collect();
+    let selected: Vec<String> = if requested.is_empty() {
+        shelf
+            .iter()
+            .filter_map(|book| book.book_id.clone())
+            .collect()
+    } else {
+        let mut seen = HashSet::new();
+        let mut selected = Vec::new();
+        for book_id in requested {
+            if crate::storage::db::repo::parse_book_id(&book_id).is_none() {
+                return Err(Problem::new(ErrorCode::ValidationFailed)
+                    .detail(format!("非法 bookId：{book_id}")));
+            }
+            if shelf_ids.contains(book_id.as_str()) && seen.insert(book_id.clone()) {
+                selected.push(book_id);
+            }
+        }
+        selected
+    };
+    if selected.is_empty() {
+        return Err(
+            Problem::new(ErrorCode::ValidationFailed).detail("bookIds 里的书都不在当前书架")
+        );
+    }
+    let total = selected.len() as u32;
+    let task = state.task_service.create_with_progress(
+        &user.ns,
+        TaskKind::ShelfTocUpdate,
+        TaskProgress::new(total, "book"),
+    )?;
+    spawn_shelf_toc_worker(state.clone(), user.ns.clone(), task.id.clone(), selected);
+    Ok((
+        StatusCode::ACCEPTED,
+        [(header::LOCATION, format!("/v1/tasks/{}", task.id))],
+        Json(task),
+    ))
+}
+
+struct ShelfTocWorkerGuard {
+    service: Arc<TaskService>,
+    id: String,
+    finished: bool,
+}
+
+impl Drop for ShelfTocWorkerGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.service.finish(
+            &self.id,
+            TaskState::Failed,
+            Some(Problem::new(ErrorCode::Internal).detail("目录更新工作器异常退出")),
+        );
+    }
+}
+
+fn spawn_shelf_toc_worker(
+    state: AppState,
+    user_ns: String,
+    task_id: String,
+    book_ids: Vec<String>,
+) {
+    tokio::spawn(async move {
+        let service = state.task_service.clone();
+        service.mark_running(&task_id);
+        let Some((cancel_flag, cancel_notify)) = service.cancellation(&task_id) else {
+            return;
+        };
+        let mut guard = ShelfTocWorkerGuard {
+            service: service.clone(),
+            id: task_id.clone(),
+            finished: false,
+        };
+        let total = book_ids.len() as u32;
+        let mut done = 0u32;
+        let progress_service = service.clone();
+        let progress_task_id = task_id.clone();
+        let refresh =
+            state
+                .shelf_toc_service
+                .refresh_books(&user_ns, Some(book_ids), None, move |item| {
+                    done += 1;
+                    progress_service.emit_progress(
+                        &progress_task_id,
+                        done,
+                        total,
+                        Some(item.progress_message()),
+                    );
+                });
+        tokio::select! {
+            result = refresh => {
+                match result {
+                    Ok(summary) => {
+                        service.emit_progress(&task_id, total, total, Some("更新完成".to_string()));
+                        service.set_shelf_toc_summary(&task_id, summary);
+                        service.finish(&task_id, TaskState::Succeeded, None);
+                    }
+                    Err(error) => {
+                        service.finish(&task_id, TaskState::Failed, Some(Problem::from(error)));
+                    }
+                }
+            }
+            _ = cancel_notify.notified() => {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    service.finish(&task_id, TaskState::Cancelled, None);
+                }
+            }
+        }
+        guard.finished = true;
+    });
 }
 
 #[cfg(test)]

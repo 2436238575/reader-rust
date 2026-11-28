@@ -63,6 +63,13 @@ pub async fn run() -> anyhow::Result<()> {
     // WebDAV 上传临时文件与覆盖备份的清扫：启动一次 + 每 6 小时一次。
     // 不阻塞启动，失败只记日志（清扫本身对单个文件也是 best-effort）
     spawn_webdav_sweeper(&cfg.storage_dir);
+    // 书架目录自动更新：0 关闭；首次扫描在一个周期之后，不阻塞启动
+    if cfg.shelf_auto_update_interval_secs > 0 {
+        spawn_shelf_toc_auto_updater(
+            state.clone(),
+            std::time::Duration::from_secs(cfg.shelf_auto_update_interval_secs),
+        );
+    }
     let app: Router = api::router::build_router(state);
 
     let addr = SocketAddr::new(cfg.server_host.parse()?, cfg.server_port);
@@ -136,6 +143,48 @@ fn spawn_webdav_sweeper(storage_dir: &str) {
         loop {
             ticker.tick().await;
             crate::api::handlers::sweep_webdav_upload_artifacts(&root).await;
+        }
+    });
+}
+
+/// 书架目录自动更新：最近一轮结束后再等 `interval`，只刷新「上次检查时间」
+/// 超过同一周期的网络书。启动后最多等 1 分钟先扫一轮（只命中过期书，不是
+/// 全量回源），让重启后的首屏不用等满一个周期。
+fn spawn_shelf_toc_auto_updater(state: AppState, interval: std::time::Duration) {
+    tokio::spawn(async move {
+        tokio::time::sleep(interval.min(std::time::Duration::from_secs(60))).await;
+        loop {
+            let cutoff = crate::util::time::now_ts() - interval.as_secs() as i64;
+            match state.user_service.list_user_namespaces().await {
+                Ok(namespaces) => {
+                    for user_ns in namespaces {
+                        match state
+                            .shelf_toc_service
+                            .refresh_books_if_idle(&user_ns, Some(cutoff))
+                            .await
+                        {
+                            Some(Ok(summary)) if summary.requested > 0 => tracing::info!(
+                                user_ns = %user_ns,
+                                requested = summary.requested,
+                                updated = summary.updated,
+                                unchanged = summary.unchanged,
+                                failed = summary.failed,
+                                skipped = summary.skipped,
+                                "书架目录自动更新完成"
+                            ),
+                            Some(Ok(_)) => {}
+                            Some(Err(error)) => {
+                                tracing::warn!(%error, user_ns = %user_ns, "书架目录自动更新失败");
+                            }
+                            None => {
+                                tracing::debug!(user_ns = %user_ns, "书架目录自动更新跳过：已有更新在跑");
+                            }
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "书架目录自动更新：读取账号失败"),
+            }
+            tokio::time::sleep(interval).await;
         }
     });
 }
@@ -214,6 +263,10 @@ pub async fn build_state(cfg: AppConfig) -> anyhow::Result<AppState> {
         .with_review_cache(cfg.review_cache_ttl_secs, cfg.review_cache_user_limit_bytes),
     );
     let book_source_service = Arc::new(BookSourceService::new(repo));
+    let shelf_toc_service = Arc::new(crate::service::shelf_toc_service::ShelfTocService::new(
+        book_service.clone(),
+        book_source_service.clone(),
+    ));
     let local_txt_book_service = Arc::new(LocalTxtBookService::new(&cfg.storage_dir));
     let local_epub_book_service = Arc::new(LocalEpubBookService::new(&cfg.storage_dir));
     let json_document_service = Arc::new(JsonDocumentService::new(pool.clone()));
@@ -322,6 +375,7 @@ pub async fn build_state(cfg: AppConfig) -> anyhow::Result<AppState> {
         auth: AuthState::new(pool.clone(), jwt_secret),
         book_service,
         book_source_service,
+        shelf_toc_service,
         user_service,
         book_group_service,
         local_txt_book_service,
