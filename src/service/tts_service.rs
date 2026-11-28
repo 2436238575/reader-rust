@@ -560,7 +560,7 @@ impl TtsService {
                 return Err(Problem::new(ErrorCode::Conflict).detail("任务已取消"));
             }
             let content = self.fetch_chapter_content(user_ns, book, chapter).await?;
-            let text = to_plaintext(&content);
+            let text = crate::util::text::html_to_plain_text(&content);
             if text.trim().is_empty() {
                 // 封面、插图页等纯图章节没有可朗读文本。worker 侧按章号定位、
                 // 天然容忍缺章（previous_chapter_tail 按最近可用章取上下文），
@@ -1152,42 +1152,9 @@ async fn read_json(path: PathBuf) -> Result<Value, Problem> {
         .map_err(|_| Problem::new(ErrorCode::Internal).detail("TTS 结果格式无效"))
 }
 
-fn to_plaintext(content: &str) -> String {
-    let without_script = crate::util::text::compiled_regex(
-        r"(?is)<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>|<!--.*?-->",
-    )
-    .map(|re| re.replace_all(content, "").into_owned())
-    .unwrap_or_else(|| content.to_string());
-    let with_breaks = regex::Regex::new(r"(?i)<br\s*/?>|</(?:p|div|h[1-6]|li)\s*>")
-        .map(|re| re.replace_all(&without_script, "\n").into_owned())
-        .unwrap_or(without_script);
-    with_breaks
-        .lines()
-        .map(|line| {
-            let text = crate::util::text::strip_html_tags(line);
-            // WHATWG 全量实体表（含 &mdash;/&hellip;/&ldquo; 等中文书源常见命名实体），
-            // 数字实体同样覆盖；未识别的实体按字面文本保留
-            html_escape::decode_html_entities(&text).into_owned()
-        })
-        .filter(|line| !line.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn plaintext_keeps_paragraphs_and_decodes_entities() {
-        let text = to_plaintext(
-            "<script>alert(1)</script><p>第一行&amp;说明</p><p>&#31532;二行<br>&#x7b2c;三行</p>",
-        );
-        assert_eq!(text, "第一行&说明\n第二行\n第三行");
-        // 命名实体走 WHATWG 全量表；未识别的按字面保留
-        let named = to_plaintext("<p>&mdash;&hellip;&ldquo;引&middot;号&rdquo;&amp;#31532;</p>");
-        assert_eq!(named, "—…“引·号”&#31532;");
-    }
 
     #[test]
     fn local_url_adds_missing_index() {

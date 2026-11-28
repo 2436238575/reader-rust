@@ -1933,6 +1933,52 @@ paths:
       security:
       - cookieAuth: []
       - bearerAuth: []
+  /v1/books/{bookId}/export-txt:
+    get:
+      tags:
+      - books
+      summary: |-
+        全书 TXT 导出（attachment）：各章正文取「当前选择的版本」，与阅读页显示
+        一致（用户选择 > 最近用户版本 > 最新上游），编辑过的章导出编辑版。
+      description: |-
+        只读既有数据，不触发任何上游正文请求：网络书池未命中的章写占位行
+        （可先跑预下载任务补齐）；本地书池未命中的章回退本地文件内容。
+        目录用登记表裸读（书源被删也能导出已缓存内容），登记表为空时才走
+        目录抓取路径（本地书是确定性目录，网络书需要书源）。
+      operationId: exportBookTxt
+      parameters:
+      - name: bookId
+        in: path
+        description: 书籍 id（book_<n>）
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: 整本 TXT 文本（attachment，UTF-8）
+          content:
+            text/plain: {}
+        '400':
+          description: 目录为空或没有可用正文
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: 书籍不存在
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '502':
+          description: 登记表为空且目录抓取失败
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - cookieAuth: []
+      - bearerAuth: []
   /v1/books/{bookId}/source:
     put:
       tags:

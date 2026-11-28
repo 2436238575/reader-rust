@@ -586,6 +586,16 @@ export function deleteBookCache(bookId: string) {
   })
 }
 
+/** 全书 TXT 导出：服务端按各章当前选择的版本生成 attachment（低频操作，直接落文件） */
+export function exportBookTxt(bookId: string) {
+  return http
+    .get<Blob>(`/books/${encodeURIComponent(bookId)}/export-txt`, {
+      baseURL: API_V1_BASE,
+      responseType: 'blob',
+    })
+    .then((r) => r.data)
+}
+
 // ─── Groups ───
 export function getBookGroups() {
   return http.get<BookGroup[]>('/me/groups', { baseURL: API_V1_BASE }).then((r) => r.data)

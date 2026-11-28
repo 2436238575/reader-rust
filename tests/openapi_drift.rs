@@ -101,6 +101,7 @@ const REQUIRED_PATHS: &[&str] = &[
     "/v1/books/{bookId}/chapters/{index}/comments/index",
     "/v1/books/{bookId}/chapters/{index}/images",
     "/v1/books/{bookId}/content:reset",
+    "/v1/books/{bookId}/export-txt",
     // sources / explore / local books
     "/v1/sources",
     "/v1/sources/{id}",

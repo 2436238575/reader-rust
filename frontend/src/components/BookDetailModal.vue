@@ -102,6 +102,21 @@
           <!-- Actions -->
           <div class="modal-actions">
             <div class="actions-left">
+              <button class="btn detail-btn" :disabled="exportingTxt" @click="downloadTxt">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  width="18"
+                  height="18"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                {{ exportingTxt ? '导出中…' : '下载TXT' }}
+              </button>
               <button class="btn detail-btn" @click="openAiBook">
                 <svg
                   viewBox="0 0 24 24"
@@ -163,7 +178,7 @@
 import { ref, watch, computed, toRef } from 'vue'
 import { useEscClose } from '../composables/useEscClose'
 import { useRouter } from 'vue-router'
-import { getCoverUrl, getChapterList, setBookSource } from '../api/bookshelf'
+import { getCoverUrl, getChapterList, setBookSource, exportBookTxt } from '../api/bookshelf'
 import { getBrowserCatalog, setBrowserCatalog } from '../utils/browserCache'
 import { describeRequestFailure } from '../utils/requestFailure'
 import { useMobileLayout } from '../composables/useMobileLayout'
@@ -205,6 +220,44 @@ const chaptersLoading = ref(false)
 const chaptersFailed = ref(false)
 const chaptersError = ref('')
 const showAllChapters = ref(false)
+const exportingTxt = ref(false)
+
+// blob 响应的错误体进不了 http 拦截器的 detail 提取：这里手动解一次 problem JSON
+async function exportErrorMessage(e: unknown): Promise<string> {
+  const err = e as (Error & { response?: { data?: unknown } }) | undefined
+  const data = err?.response?.data
+  if (data instanceof Blob && data.type.includes('json')) {
+    try {
+      const problem = JSON.parse(await data.text()) as { detail?: unknown }
+      if (typeof problem.detail === 'string' && problem.detail.trim()) return problem.detail
+    } catch {
+      // 解析失败按通用文案兜底
+    }
+  }
+  return err?.message || '导出 TXT 失败'
+}
+
+/** 全书 TXT 下载：服务端按各章当前选择的版本组装（未缓存章为占位行） */
+async function downloadTxt() {
+  if (!book.value || exportingTxt.value) return
+  const b = book.value as Book
+  if (!b.bookId) return
+  exportingTxt.value = true
+  try {
+    const blob = await exportBookTxt(b.bookId)
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `${b.name || 'book'}.txt`
+    anchor.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+    appStore.showToast('TXT 已生成', 'success')
+  } catch (e: unknown) {
+    appStore.showToast(await exportErrorMessage(e), 'error')
+  } finally {
+    exportingTxt.value = false
+  }
+}
 
 const coverSrc = computed(() => {
   if (coverFailed.value || !book.value) return ''

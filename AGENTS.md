@@ -150,6 +150,7 @@ src/
                           最新指针、每用户版本选择、24h 回源判定、批量分块事务写入
     shelf_toc_service.rs   书架目录主动/自动更新：批量任务、周期扫描、完整目录保护
     shelf_prefetch_service.rs 闲时正文预取：最近阅读优先、章级限速、到期回源检查
+    book_export_service.rs 全书 TXT 导出：按各章当前选择的版本组装，只读正文池不打上游
     image_service.rs       图片管道：id 映射 + HEIC→JPEG + 永久缓存 + 回源自愈
                           + ?w= 按宽度派生缓存 + Accept 协商有损 webp（load_variant）
     chapter_diff_service.rs 章节版本 diff：进程内 imara-diff（git 同款 Histogram 算法）

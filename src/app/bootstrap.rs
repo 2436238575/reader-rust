@@ -348,6 +348,12 @@ pub async fn build_state(cfg: AppConfig) -> anyhow::Result<AppState> {
     );
     let local_txt_book_service = Arc::new(LocalTxtBookService::new(&cfg.storage_dir));
     let local_epub_book_service = Arc::new(LocalEpubBookService::new(&cfg.storage_dir));
+    let book_export_service =
+        Arc::new(crate::service::book_export_service::BookExportService::new(
+            chapter_content_service.clone(),
+            local_txt_book_service.clone(),
+            local_epub_book_service.clone(),
+        ));
     let json_document_service = Arc::new(JsonDocumentService::new(pool.clone()));
     let user_service = Arc::new(UserService::new(
         cfg.clone(),
@@ -457,6 +463,7 @@ pub async fn build_state(cfg: AppConfig) -> anyhow::Result<AppState> {
         shelf_toc_service,
         shelf_prefetch_service,
         inbound_activity,
+        book_export_service,
         user_service,
         book_group_service,
         local_txt_book_service,

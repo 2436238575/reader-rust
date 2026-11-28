@@ -469,6 +469,24 @@ impl ChapterContentService {
         Ok(hashes)
     }
 
+    /// 一本书全部章节当前显示版本的正文（已解码），按章节地址索引；全书 TXT 导出用。
+    pub async fn effective_contents(
+        &self,
+        user_ns: &str,
+        book_id: &str,
+    ) -> Result<HashMap<String, String>, AppError> {
+        let rows: Vec<EffectiveContentBlob> = self
+            .repo
+            .list_effective_content_blobs(user_ns, book_id)
+            .await?;
+        let mut contents = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let content = decode_content(row.codec, row.content)?;
+            contents.insert(row.chapter_url, content);
+        }
+        Ok(contents)
+    }
+
     /// 图片源的空正文只更新检查时间，不追加空版本。
     pub async fn touch_empty_upstream(
         &self,

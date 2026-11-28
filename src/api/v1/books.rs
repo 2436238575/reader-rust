@@ -42,6 +42,7 @@ pub fn router() -> Router<AppState> {
             get(search_cached_content),
         )
         .route("/v1/books/{bookId}/content-search", get(content_search))
+        .route("/v1/books/{bookId}/export-txt", get(export_book_txt))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -748,4 +749,103 @@ fn spawn_toc_refresh(
             }
         }
     });
+}
+
+/// 全书 TXT 导出（attachment）：各章正文取「当前选择的版本」，与阅读页显示
+/// 一致（用户选择 > 最近用户版本 > 最新上游），编辑过的章导出编辑版。
+///
+/// 只读既有数据，不触发任何上游正文请求：网络书池未命中的章写占位行
+/// （可先跑预下载任务补齐）；本地书池未命中的章回退本地文件内容。
+/// 目录用登记表裸读（书源被删也能导出已缓存内容），登记表为空时才走
+/// 目录抓取路径（本地书是确定性目录，网络书需要书源）。
+#[utoipa::path(
+    get,
+    path = "/v1/books/{bookId}/export-txt",
+    tag = "books",
+    operation_id = "exportBookTxt",
+    params(("bookId" = String, Path, description = "书籍 id（book_<n>）")),
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "整本 TXT 文本（attachment，UTF-8）", content_type = "text/plain"),
+        (status = 404, description = "书籍不存在", body = Problem, content_type = "application/problem+json"),
+        (status = 400, description = "目录为空或没有可用正文", body = Problem, content_type = "application/problem+json"),
+        (status = 502, description = "登记表为空且目录抓取失败", body = Problem, content_type = "application/problem+json"),
+    )
+)]
+pub async fn export_book_txt(
+    State(state): State<AppState>,
+    V1User(user): V1User,
+    Path(book_id): Path<String>,
+) -> Result<Response, Problem> {
+    // 登记表行：书名/作者进 TXT 头部，book_url 识别本地书
+    let book = state
+        .book_service
+        .book_repo()
+        .get(&user.ns, &book_id)
+        .await
+        .map_err(Problem::from)?
+        .ok_or_else(|| Problem::new(ErrorCode::BookNotFound).detail("书籍不存在"))?;
+
+    let chapters = match state
+        .book_service
+        .load_chapter_list_cache(&user.ns, &book_id)
+        .await
+        .map_err(Problem::from)?
+    {
+        Some(list) if !list.is_empty() => list,
+        // 登记表为空：本地书走确定性目录；网络书抓一次目录（需要书源）
+        _ => {
+            let resolved = crate::api::handlers::book::resolve_book(&state, &user.ns, &book_id)
+                .await
+                .map_err(|error| match error {
+                    crate::error::error::AppError::NotFound(detail) => {
+                        Problem::new(crate::api::problem::ErrorCode::SourceNotFound)
+                            .detail(format!("无法抓取目录：{detail}"))
+                    }
+                    other => Problem::from(other),
+                })?;
+            load_chapters(&state, &user.ns, &book_id, &resolved, false, true)
+                .await?
+                .chapters
+        }
+    };
+
+    // 标题覆盖层（用户改名）与目录一致
+    let title_overrides = match crate::storage::db::repo::parse_book_id(&book_id) {
+        Some(id) => state
+            .chapter_title_override_repo
+            .get_map(id)
+            .await
+            .map_err(Problem::from)?,
+        None => Default::default(),
+    };
+    let outcome = state
+        .book_export_service
+        .export_txt(&user.ns, &book, &chapters, &title_overrides)
+        .await
+        .map_err(Problem::from)?;
+
+    let filename = format!("{}.txt", outcome.file_name);
+    let ascii_fallback = if filename.is_ascii() {
+        filename.clone()
+    } else {
+        "book-export.txt".to_string()
+    };
+    let disposition = format!(
+        "attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{}",
+        crate::util::text::percent_encode_utf8(&filename)
+    );
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                "text/plain; charset=utf-8".to_string(),
+            ),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        outcome.body,
+    )
+        .into_response())
 }

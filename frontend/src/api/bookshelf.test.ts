@@ -5,6 +5,7 @@ import {
   uploadLocalBook,
   batchRemoveFromShelf,
   deleteBookCache,
+  exportBookTxt,
   getBookshelfWithCacheInfo,
   getChapterList,
   getCoverUrl,
@@ -547,5 +548,20 @@ describe('uploadLocalBook（v1 接线）', () => {
     expect((form as FormData).get('file')).toBe(file)
     expect(config.baseURL).toBe(API_V1_BASE)
     expect(config.timeout).toBe(900_000)
+  })
+})
+
+describe('exportBookTxt（全书 TXT 导出）', () => {
+  beforeEach(() => {
+    getMock.mockReset().mockResolvedValue({ data: new Blob(['《书》']) })
+  })
+
+  it('GET /v1/books/{bookId}/export-txt（blob）', async () => {
+    await exportBookTxt('book-9')
+    expect(getMock).toHaveBeenCalledTimes(1)
+    const [url, config] = getMock.mock.calls[0]
+    expect(url).toBe('/books/book-9/export-txt')
+    expect(config.baseURL).toBe(API_V1_BASE)
+    expect(config.responseType).toBe('blob')
   })
 })

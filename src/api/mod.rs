@@ -32,6 +32,8 @@ pub struct AppState {
     pub shelf_prefetch_service: Arc<crate::service::shelf_prefetch_service::ShelfPrefetchService>,
     /// 入站活动时间戳：后台闲时任务据此避让用户请求
     pub inbound_activity: crate::util::activity::ActivityTracker,
+    /// 全书 TXT 导出：按各章当前选择的版本组装，只读既有数据
+    pub book_export_service: Arc<crate::service::book_export_service::BookExportService>,
     pub user_service: Arc<UserService>,
     pub book_group_service: Arc<BookGroupService>,
     pub local_txt_book_service: Arc<LocalTxtBookService>,

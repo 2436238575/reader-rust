@@ -621,6 +621,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/books/{bookId}/export-txt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 全书 TXT 导出（attachment）：各章正文取「当前选择的版本」，与阅读页显示
+         *     一致（用户选择 > 最近用户版本 > 最新上游），编辑过的章导出编辑版。
+         * @description 只读既有数据，不触发任何上游正文请求：网络书池未命中的章写占位行
+         *     （可先跑预下载任务补齐）；本地书池未命中的章回退本地文件内容。
+         *     目录用登记表裸读（书源被删也能导出已缓存内容），登记表为空时才走
+         *     目录抓取路径（本地书是确定性目录，网络书需要书源）。
+         */
+        get: operations["exportBookTxt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/books/{bookId}/source": {
         parameters: {
             query?: never;
@@ -6258,6 +6282,56 @@ export interface operations {
             };
             /** @description 书籍不存在 */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    exportBookTxt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 书籍 id（book_<n>） */
+                bookId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 整本 TXT 文本（attachment，UTF-8） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": unknown;
+                };
+            };
+            /** @description 目录为空或没有可用正文 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description 书籍不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description 登记表为空且目录抓取失败 */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

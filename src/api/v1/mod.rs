@@ -474,6 +474,7 @@ pub fn openapi_yaml() -> String {
         books::list_chapters,
         books::search_cached_content,
         books::content_search,
+        books::export_book_txt,
         source_candidates::source_candidate_events,
         content::get_chapter_content,
         content::batch_chapter_content,
