@@ -14,6 +14,7 @@ pub mod local_txt_book;
 pub mod read_stats_service;
 pub mod refresh_token_service;
 pub mod search_merge;
+pub mod shelf_prefetch_service;
 pub mod shelf_toc_service;
 pub mod sse_ticket_service;
 pub mod task_service;

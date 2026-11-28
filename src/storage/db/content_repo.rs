@@ -8,6 +8,7 @@ use crate::error::error::AppError;
 use crate::storage::db::repo::parse_book_id;
 use crate::util::time::now_millis;
 use sqlx::{Row, SqlitePool};
+use std::collections::HashMap;
 
 /// `chapter_latest` 的一行。
 #[derive(Debug, Clone, Default)]
@@ -162,6 +163,29 @@ impl ChapterContentRepo {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.as_ref().map(map_latest))
+    }
+
+    /// 某本书的全部最新指针（按 chapter_url 建索引）：闲时预取一次判断
+    /// 整本书哪些章缺正文、哪些到期需要回源，避免逐章 N 次查询。
+    pub async fn list_latest_for_book(
+        &self,
+        book_id: &str,
+    ) -> Result<HashMap<String, ChapterLatestRow>, AppError> {
+        let Some(id) = parse_book_id(book_id) else {
+            return Ok(HashMap::new());
+        };
+        let rows = sqlx::query(
+            "SELECT chapter_url, latest_upstream_version_id, latest_user_version_id, \
+             last_attempt_at, last_success_at, upstream_changed_at, edited_at, last_error \
+             FROM chapter_latest WHERE book_id=?1",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|row| (row.get::<String, _>("chapter_url"), map_latest(row)))
+            .collect())
     }
 
     /// 解析某用户当前应显示的版本：
@@ -557,7 +581,8 @@ async fn record_version_inner(
 }
 
 impl ChapterContentRepo {
-    /// 回源失败：只更新尝试时间与错误，不动缓存与指针。
+    /// 回源失败：更新尝试时间与错误，不动缓存与指针；没有指针行时补一条
+    /// 只含失败信息的行（缺正文的章节也能进入失败退避）。
     pub async fn touch_upstream_failure(
         &self,
         book_id: &str,
@@ -568,8 +593,10 @@ impl ChapterContentRepo {
             return Ok(());
         };
         sqlx::query(
-            "UPDATE chapter_latest SET last_attempt_at=?3, last_error=?4 \
-             WHERE book_id=?1 AND chapter_url=?2",
+            "INSERT INTO chapter_latest (book_id, chapter_url, last_attempt_at, last_error) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(book_id, chapter_url) DO UPDATE SET \
+               last_attempt_at=?3, last_error=?4",
         )
         .bind(id)
         .bind(chapter_url)

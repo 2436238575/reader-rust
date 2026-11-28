@@ -335,3 +335,12 @@ goal 执行中遇到「决策表与 spec 都沉默」的问题时，按 §5.4 �
 - **自动更新是服务端周期任务**：`SHELF_AUTO_UPDATE_INTERVAL_SECS`（默认 6h，0 关闭）同时作为过期阈值；每轮枚举账号，只刷新 `lastCheckTime` 超过该周期的网络书。自动轮与手动任务共用一把进程内更新锁，自动轮用 `try_lock` 跳过而不是排队，避免手动操作卡在自动任务后面。
 - **目录刷新只接受完整非空结果**：新增 `BookService::refresh_chapter_list`，空目录或 `complete=false`（MAX_TOC_PAGES/熔断）直接报错并保留旧登记。自动更新不能因为上游一次空响应把书架目录清空；旧的 `getChapterList refresh=1` 语义不变。
 - **元数据回落书架快照**：成功后更新 `latestChapterTitle` / `totalChapterNum` / `lastCheckTime`；章节登记表整表替换沿用既有 refresh 语义（换源/目录重排时 index 可能变化，这是刷新目录的固有代价）。
+
+## 2026-11-28 闲时自动预取书架正文
+
+- **不动正文版本语义，只做「补齐 + 到期回源」**：缺正文的章走 `get_content`；已有上游缓存且 `last_success_at` 超过 `SHELF_PREFETCH_REVALIDATE_TTL_SECS`（默认 7 天）的章走 `refresh_chapter_content`。正文池按 hash 去重，只有上游内容真的变了才追加 upstream 版本；用户编辑版不受影响。
+- **低频、可中断**：每轮最多 `SHELF_PREFETCH_CHAPTERS_PER_ROUND`（默认 6）章 / `SHELF_PREFETCH_BOOKS_PER_ROUND`（默认 3）本，章间强制 `SHELF_PREFETCH_REQUEST_INTERVAL_MS`（默认 3s）。入站活动时间戳由鉴权中间件维护，用户一回来就立刻中止本轮；阅读中的 read-events（15s 一次）会让预取持续避让。
+- **最近阅读优先 + 防饿死**：书架按 `durChapterTime` 倒序；最近读的书固定进入本轮，其余书按一个前进的轮转窗口取，避免高顺位书长期占满配额。单本内从当前阅读位置往后补，读完再回头。
+- **失败退避**：失败章 6 小时内不重试；连续失败 3 次中止本轮，避免书源风控时反复打。没有 TOC 缓存/本地书/未绑定书源的书跳过，不替用户触发目录抓取（目录自动更新是另一条链路）。
+- **默认开启但极保守**：周期 1 小时、空闲阈值 10 分钟，日请求量约 144 章；`SHELF_PREFETCH_INTERVAL_SECS=0` 关闭。
+- **预取回源不抢用户当前版本**：上游正文变化只追加 upstream 版本并更新最新指针；当前显示为编辑版/导入版或手动选择的历史版本时，阅读页继续显示原版本（正文历史里能看到新上游）。只有「跟随最新上游」的章节会切到新正文；集成测试覆盖了编辑版与手动选择两种情形。

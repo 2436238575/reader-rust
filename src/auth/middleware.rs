@@ -14,6 +14,7 @@ pub async fn require_auth(
     mut request: Request,
     next: Next,
 ) -> Result<Response, AppError> {
+    state.inbound_activity.touch();
     let token = extract_token(&request).ok_or_else(unauthorized)?;
     let user = authenticate(&state.auth, token).await?;
     // 限定用途令牌（书源登录代理）由 `/v1/sources/{id}/proxy` 子路由自行
@@ -33,6 +34,7 @@ pub async fn optional_auth(
     mut request: Request,
     next: Next,
 ) -> Result<Response, AppError> {
+    state.inbound_activity.touch();
     if let Some(token) = extract_token(&request) {
         if let Ok(user) = authenticate(&state.auth, token).await {
             // 限定令牌在通用接口上按匿名处理，不注入身份

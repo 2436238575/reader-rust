@@ -70,6 +70,27 @@ pub async fn run() -> anyhow::Result<()> {
             std::time::Duration::from_secs(cfg.shelf_auto_update_interval_secs),
         );
     }
+    // 闲时正文预取：只补少量章节，入站空闲才跑；0/空配额关闭
+    if cfg.shelf_prefetch_interval_secs > 0
+        && cfg.shelf_prefetch_chapters_per_round > 0
+        && cfg.shelf_prefetch_books_per_round > 0
+    {
+        spawn_shelf_prefetch_loop(
+            state.clone(),
+            std::time::Duration::from_secs(cfg.shelf_prefetch_interval_secs),
+            crate::service::shelf_prefetch_service::ShelfPrefetchSettings {
+                books_per_round: cfg.shelf_prefetch_books_per_round as usize,
+                chapters_per_round: cfg.shelf_prefetch_chapters_per_round as usize,
+                request_interval: std::time::Duration::from_millis(
+                    cfg.shelf_prefetch_request_interval_ms,
+                ),
+                revalidate_ttl: std::time::Duration::from_secs(
+                    cfg.shelf_prefetch_revalidate_ttl_secs,
+                ),
+                idle_threshold: std::time::Duration::from_secs(cfg.shelf_prefetch_idle_secs),
+            },
+        );
+    }
     let app: Router = api::router::build_router(state);
 
     let addr = SocketAddr::new(cfg.server_host.parse()?, cfg.server_port);
@@ -129,6 +150,56 @@ pub async fn run() -> anyhow::Result<()> {
 /// WebDAV 残留物清扫周期：上传临时文件最长保留 1 小时，6 小时扫一次足够
 /// 及时收敛，又不会让大目录成为常驻负担。
 const WEBDAV_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// 闲时正文预取：每 60 秒检查一次「周期已过 + 入站空闲」；条件满足才跑一轮。
+/// 一轮内部仍有章级间隔与活动检查，用户回来会立刻中止。
+fn spawn_shelf_prefetch_loop(
+    state: AppState,
+    interval: std::time::Duration,
+    settings: crate::service::shelf_prefetch_service::ShelfPrefetchSettings,
+) {
+    tokio::spawn(async move {
+        let mut last_round: Option<std::time::Instant> = None;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            if let Some(last) = last_round {
+                if last.elapsed() < interval {
+                    continue;
+                }
+            }
+            if !state.inbound_activity.idle_for(settings.idle_threshold) {
+                continue;
+            }
+            match state.user_service.list_user_namespaces().await {
+                Ok(namespaces) => {
+                    for user_ns in namespaces {
+                        match state
+                            .shelf_prefetch_service
+                            .run_round(&user_ns, settings)
+                            .await
+                        {
+                            Ok(summary) if !summary.is_empty() => tracing::info!(
+                                user_ns = %user_ns,
+                                books = summary.books,
+                                fetched = summary.fetched,
+                                refreshed = summary.refreshed,
+                                changed = summary.changed,
+                                failed = summary.failed,
+                                "闲时正文预取完成"
+                            ),
+                            Ok(_) => {}
+                            Err(error) => {
+                                tracing::warn!(%error, user_ns = %user_ns, "闲时正文预取失败");
+                            }
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "闲时正文预取：读取账号失败"),
+            }
+            last_round = Some(std::time::Instant::now());
+        }
+    });
+}
 
 /// 启动一次性清扫并挂上周期任务；目录不存在时清扫函数直接返回。
 fn spawn_webdav_sweeper(storage_dir: &str) {
@@ -263,10 +334,18 @@ pub async fn build_state(cfg: AppConfig) -> anyhow::Result<AppState> {
         .with_review_cache(cfg.review_cache_ttl_secs, cfg.review_cache_user_limit_bytes),
     );
     let book_source_service = Arc::new(BookSourceService::new(repo));
+    let inbound_activity = crate::util::activity::ActivityTracker::new();
     let shelf_toc_service = Arc::new(crate::service::shelf_toc_service::ShelfTocService::new(
         book_service.clone(),
         book_source_service.clone(),
     ));
+    let shelf_prefetch_service = Arc::new(
+        crate::service::shelf_prefetch_service::ShelfPrefetchService::new(
+            book_service.clone(),
+            book_source_service.clone(),
+            inbound_activity.clone(),
+        ),
+    );
     let local_txt_book_service = Arc::new(LocalTxtBookService::new(&cfg.storage_dir));
     let local_epub_book_service = Arc::new(LocalEpubBookService::new(&cfg.storage_dir));
     let json_document_service = Arc::new(JsonDocumentService::new(pool.clone()));
@@ -376,6 +455,8 @@ pub async fn build_state(cfg: AppConfig) -> anyhow::Result<AppState> {
         book_service,
         book_source_service,
         shelf_toc_service,
+        shelf_prefetch_service,
+        inbound_activity,
         user_service,
         book_group_service,
         local_txt_book_service,

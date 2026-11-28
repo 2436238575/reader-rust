@@ -182,6 +182,7 @@ pub(crate) async fn require_auth(
     next: Next,
 ) -> Result<Response, Problem> {
     use crate::auth::middleware::{authenticate, extract_token};
+    state.inbound_activity.touch();
     let user = if let Some(token) = extract_token(&request) {
         authenticate(&state.auth, token)
             .await

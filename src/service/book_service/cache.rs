@@ -13,6 +13,7 @@ use crate::storage::cache::file_cache::{
 };
 use crate::util::atomic_write::write_atomic;
 use serde::Serialize;
+use std::collections::HashMap;
 
 /// 单层缓存的占用统计（v1 与 /reader3 共用同一形状）。
 #[derive(Debug, Clone, Copy, Default, Serialize, utoipa::ToSchema)]
@@ -378,6 +379,34 @@ impl BookService {
             .has_content(book_id, chapter_url)
             .await
             .unwrap_or(false)
+    }
+
+    /// 单章最新指针（闲时预取判断是否缺正文/到期）。
+    pub async fn latest_chapter_row(
+        &self,
+        book_id: &str,
+        chapter_url: &str,
+    ) -> Result<Option<crate::storage::db::content_repo::ChapterLatestRow>, AppError> {
+        self.content.latest(book_id, chapter_url).await
+    }
+
+    /// 整本书最新指针（按 chapter_url 索引）。
+    pub async fn latest_chapter_rows(
+        &self,
+        book_id: &str,
+    ) -> Result<HashMap<String, crate::storage::db::content_repo::ChapterLatestRow>, AppError> {
+        self.content.latest_rows_for_book(book_id).await
+    }
+
+    /// 记录一次上游抓取失败（没有缓存正文时 `get_content` 不会自动落失败指针）：
+    /// 闲时预取据此退避，避免反复撞同一个坏章。
+    pub async fn mark_chapter_failure(
+        &self,
+        book_id: &str,
+        chapter_url: &str,
+        error: &str,
+    ) -> Result<(), AppError> {
+        self.content.mark_failure(book_id, chapter_url, error).await
     }
 
     /// 目录是否已落库（登记表有行）。别名 id 归一到 canonical 行 id，

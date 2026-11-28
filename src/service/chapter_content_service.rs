@@ -80,6 +80,14 @@ impl ChapterContentService {
         self.repo.get_latest(book_id, chapter_url).await
     }
 
+    /// 某本书全部最新指针：闲时预取按整本书批量判断，避免逐章查询。
+    pub async fn latest_rows_for_book(
+        &self,
+        book_id: &str,
+    ) -> Result<HashMap<String, ChapterLatestRow>, AppError> {
+        self.repo.list_latest_for_book(book_id).await
+    }
+
     /// 解析当前用户应显示的版本。`force_upstream` 只预览最新上游。
     pub async fn resolve(
         &self,

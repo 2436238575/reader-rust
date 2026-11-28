@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod asset;
 pub mod atomic_write;
 pub mod bounded_map;

@@ -72,6 +72,21 @@ pub struct AppConfig {
     /// 网络书（本地书跳过）。上游异常、空目录或目录未抓全时保留旧目录，
     /// 不因一次抖动把书架目录清空。手动「更新目录」不受该值影响。
     pub shelf_auto_update_interval_secs: u64,
+    /// 闲时正文预取周期（秒），默认 1 小时；`0` 关闭。
+    ///
+    /// 后台在入站请求空闲 `SHELF_PREFETCH_IDLE_SECS` 后跑一轮，每轮只取少量
+    /// 章节并强制请求间隔，优先最近阅读的书。只补缓存与检查上游修改，不删正文。
+    pub shelf_prefetch_interval_secs: u64,
+    /// 入站请求空闲多少秒后允许开始一轮正文预取，默认 600。
+    pub shelf_prefetch_idle_secs: u64,
+    /// 每轮最多请求的章节数，默认 6。
+    pub shelf_prefetch_chapters_per_round: u32,
+    /// 每轮最多涉及的书数，默认 3（最近阅读的书固定优先）。
+    pub shelf_prefetch_books_per_round: u32,
+    /// 预取章与章之间的强制间隔（毫秒），默认 3000。
+    pub shelf_prefetch_request_interval_ms: u64,
+    /// 已缓存正文超过该时长才回源检查上游修改（秒），默认 7 天。
+    pub shelf_prefetch_revalidate_ttl_secs: u64,
     /// 任务工作器（搜索/预下载等）的全局出站并发上限，默认 32；`0` 按默认值处理。
     ///
     /// 任务跑在后台 tokio task 里，不经过入站并发层；多个任务叠加时用一个
@@ -186,6 +201,12 @@ impl Default for AppConfig {
             user_book_limit: 2000,
             user_local_book_limit: 0,
             shelf_auto_update_interval_secs: 6 * 3600,
+            shelf_prefetch_interval_secs: 3600,
+            shelf_prefetch_idle_secs: 600,
+            shelf_prefetch_chapters_per_round: 6,
+            shelf_prefetch_books_per_round: 3,
+            shelf_prefetch_request_interval_ms: 3000,
+            shelf_prefetch_revalidate_ttl_secs: 7 * 24 * 3600,
             task_outbound_concurrency: 32,
             content_revalidate_ttl_secs: 24 * 3600,
             cache_cover_limit_bytes: 256 * 1024 * 1024,
@@ -259,6 +280,30 @@ pub fn load() -> anyhow::Result<AppConfig> {
         .set_default(
             "shelf_auto_update_interval_secs",
             defaults.shelf_auto_update_interval_secs as i64,
+        )?
+        .set_default(
+            "shelf_prefetch_interval_secs",
+            defaults.shelf_prefetch_interval_secs as i64,
+        )?
+        .set_default(
+            "shelf_prefetch_idle_secs",
+            defaults.shelf_prefetch_idle_secs as i64,
+        )?
+        .set_default(
+            "shelf_prefetch_chapters_per_round",
+            defaults.shelf_prefetch_chapters_per_round as i64,
+        )?
+        .set_default(
+            "shelf_prefetch_books_per_round",
+            defaults.shelf_prefetch_books_per_round as i64,
+        )?
+        .set_default(
+            "shelf_prefetch_request_interval_ms",
+            defaults.shelf_prefetch_request_interval_ms as i64,
+        )?
+        .set_default(
+            "shelf_prefetch_revalidate_ttl_secs",
+            defaults.shelf_prefetch_revalidate_ttl_secs as i64,
         )?
         .set_default(
             "task_outbound_concurrency",

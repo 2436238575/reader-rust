@@ -149,6 +149,7 @@ src/
     chapter_content_service.rs 正文池与版本时间线：sha256 去重、zstd 压缩、版本追加、
                           最新指针、每用户版本选择、24h 回源判定、批量分块事务写入
     shelf_toc_service.rs   书架目录主动/自动更新：批量任务、周期扫描、完整目录保护
+    shelf_prefetch_service.rs 闲时正文预取：最近阅读优先、章级限速、到期回源检查
     image_service.rs       图片管道：id 映射 + HEIC→JPEG + 永久缓存 + 回源自愈
                           + ?w= 按宽度派生缓存 + Accept 协商有损 webp（load_variant）
     chapter_diff_service.rs 章节版本 diff：进程内 imara-diff（git 同款 Histogram 算法）
@@ -181,7 +182,8 @@ src/
   app/                    配置加载与启动引导
   error/                  错误类型
   util/                   加密、哈希、文本、时间等工具；keyed_mutex.rs 分键互斥锁
-                          （图片加载与正文回源的单飞收口，满员逐出跳过在用锁）
+                          （图片加载与正文回源的单飞收口，满员逐出跳过在用锁）；
+                          activity.rs 入站活动时间戳（闲时预取避让）
 frontend/                 Vue 3 + TypeScript + Vite + Pinia 前端
 docs/                     VitePress 文档站，见文末「文档地图」
 sidecar/                  Python workers（stdio NDJSON；AI 资料依赖由 uv 管理，TTS 算法只用标准库）

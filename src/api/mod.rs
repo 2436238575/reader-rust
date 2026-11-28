@@ -28,6 +28,10 @@ pub struct AppState {
     pub book_source_service: Arc<BookSourceService>,
     /// 书架目录主动/自动更新（共用一把更新锁）
     pub shelf_toc_service: Arc<crate::service::shelf_toc_service::ShelfTocService>,
+    /// 闲时自动预取书架正文（低频率、按最近阅读优先）
+    pub shelf_prefetch_service: Arc<crate::service::shelf_prefetch_service::ShelfPrefetchService>,
+    /// 入站活动时间戳：后台闲时任务据此避让用户请求
+    pub inbound_activity: crate::util::activity::ActivityTracker,
     pub user_service: Arc<UserService>,
     pub book_group_service: Arc<BookGroupService>,
     pub local_txt_book_service: Arc<LocalTxtBookService>,
