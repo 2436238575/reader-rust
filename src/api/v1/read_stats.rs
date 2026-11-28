@@ -5,15 +5,19 @@
 //!   登记表时整批 404，不做部分成功。
 //! - `GET /v1/me/stats`：总时长/今日时长/已读章数/读完本数/连续天数，
 //!   全部从明细表派生，不落聚合行。
+//! - `GET /v1/me/stats/calendar`：日历热力图（近 N 天按日聚合秒数），
+//!   前端按需拉取，不给高频的 stats 轮询加负载。
 //!
 //! 天边界由服务层按服务器固定时区偏移计算（本地 04:00 起算新一天）；
 //! 响应里的 `dayKey` 供客户端校准本地累计值的清零时机。
 
 use crate::api::problem::{ErrorCode, FieldIssue, Problem};
-use crate::api::v1::{V1Json, V1User};
+use crate::api::v1::{V1Json, V1Query, V1User};
 use crate::api::AppState;
 use crate::error::error::AppError;
-use crate::service::read_stats_service::{ReadEventInput, ReadEventsBatchResult, ReadingStats};
+use crate::service::read_stats_service::{
+    ReadEventInput, ReadEventsBatchResult, ReadingCalendar, ReadingStats,
+};
 use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -22,13 +26,19 @@ use utoipa::ToSchema;
 
 /// 单批事件上限：客户端把离线缓冲按此分片。
 const MAX_READ_EVENTS_PER_BATCH: usize = 100;
-/// 单章单日最多计 24 小时；超出按上限截断，避免异常客户端把总量打爆。
-const MAX_SECONDS_PER_CHAPTER_DAY: i64 = 86_400;
+/// 单章单日最多计 2 小时：真实阅读里单章单日几乎到不了 2 小时
+/// （长章节/TTS 连播会自然切章），客户端忘关浏览器（页面一直前台挂着、
+/// 睡眠恢复时钟跳变）时 15s tick 会无限累加，到顶后本章不再累计。
+const MAX_SECONDS_PER_CHAPTER_DAY: i64 = 7_200;
+/// 日历热力图缺省回看 182 天（约 26 周，6 个月），允许 7..=400。
+const DEFAULT_CALENDAR_DAYS: u32 = 182;
+const MAX_CALENDAR_DAYS: u32 = 400;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/me/read-events:batch", post(save_read_events))
         .route("/v1/me/stats", get(get_reading_stats))
+        .route("/v1/me/stats/calendar", get(get_reading_stats_calendar))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -39,7 +49,7 @@ pub struct ReadEventItem {
     /// 章节序号（≥0）
     #[schema(minimum = 0)]
     pub chapter_index: i32,
-    /// 该章当日的累计阅读秒数；服务端按 0..=86400 截断
+    /// 该章当日的累计阅读秒数；服务端按 0..=7200 截断
     pub seconds: i64,
 }
 
@@ -145,6 +155,50 @@ pub async fn get_reading_stats(
     state
         .read_stats_service
         .stats(&user.ns)
+        .await
+        .map(Json)
+        .map_err(Problem::from)
+}
+
+/// 日历热力图查询：`days` 缺省 182（约 26 周）。
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CalendarQuery {
+    pub days: Option<u32>,
+}
+
+/// 日历热力图：近 N 天按日聚合的阅读秒数（按需拉取，独立于 stats 轮询）。
+#[utoipa::path(
+    get,
+    path = "/v1/me/stats/calendar",
+    tag = "me",
+    operation_id = "getReadingStatsCalendar",
+    params(
+        ("days" = Option<u32>, Query, description = "回看天数（含今天），缺省 182（约 26 周），范围 7..=400"),
+    ),
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "区间端点与按日聚合（只列有秒数的日子）", body = ReadingCalendar),
+        (status = 401, description = "未登录或令牌失效", body = Problem, content_type = "application/problem+json"),
+        (status = 422, description = "days 越界", body = Problem, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_reading_stats_calendar(
+    State(state): State<AppState>,
+    V1User(user): V1User,
+    V1Query(query): V1Query<CalendarQuery>,
+) -> Result<Json<ReadingCalendar>, Problem> {
+    let days = query.days.unwrap_or(DEFAULT_CALENDAR_DAYS);
+    if !(7..=MAX_CALENDAR_DAYS).contains(&days) {
+        return Err(field_error(
+            "/days".to_string(),
+            "RANGE",
+            &format!("days 必须在 7..={MAX_CALENDAR_DAYS} 之间"),
+        ));
+    }
+    state
+        .read_stats_service
+        .calendar(&user.ns, days)
         .await
         .map(Json)
         .map_err(Problem::from)

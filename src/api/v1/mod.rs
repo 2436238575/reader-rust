@@ -455,6 +455,7 @@ pub fn openapi_yaml() -> String {
         me::get_me,
         read_stats::save_read_events,
         read_stats::get_reading_stats,
+        read_stats::get_reading_stats_calendar,
         ai::get_model_status,
         ai::get_memory,
         ai::put_memory,

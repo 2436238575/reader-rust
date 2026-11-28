@@ -19,7 +19,8 @@ import { cancelUserdataQueue } from '../utils/userdataQueue'
 import { clearUserdataPrefetch, prefetchUserdata } from '../api/userdata'
 import { invalidateSessionForRetry } from '../utils/sessionEpoch'
 import { RECENT_BOOKS } from '../utils/userdataDocs'
-import { getReadingStats, type ReadingStats } from '../api/readStats'
+import { getReadingStats, getReadingCalendar, type ReadingStats } from '../api/readStats'
+import type { ReadingCalendar } from '../api/readStats'
 import {
   accumulateReadSeconds,
   flushReadEvents,
@@ -27,16 +28,7 @@ import {
   syncReadDayKey,
   trackChapterRead,
 } from '../utils/readEvents'
-
-function formatReadingDuration(seconds: number) {
-  const safe = Math.max(0, Math.floor(seconds))
-  if (safe <= 0) return '0分钟'
-  const totalMinutes = Math.floor(safe / 60)
-  if (totalMinutes < 1) return `${safe}秒`
-  const hours = Math.floor(totalMinutes / 60)
-  const minutes = totalMinutes % 60
-  return hours ? `${hours}小时${minutes}分钟` : `${minutes}分钟`
-}
+import { formatReadingDuration } from '../utils/readCalendar'
 
 export const useAppStore = defineStore('app', () => {
   // ─── Theme ───
@@ -95,6 +87,22 @@ export const useAppStore = defineStore('app', () => {
     }
     try {
       serverReadingStats.value = await getReadingStats()
+    } catch {
+      /* 离线/临时失败：保留上次快照 */
+    }
+  }
+
+  /**
+   * 拉取日历热力图（近半年按日聚合）。只有设置抽屉打开时才调用：
+   * 不挂在 stats 的 15 秒轮询上，避免常驻负载；失败保留上次结果。
+   */
+  async function refreshReadingCalendar() {
+    if (!isLoggedIn.value) {
+      serverReadingCalendar.value = null
+      return
+    }
+    try {
+      serverReadingCalendar.value = await getReadingCalendar()
     } catch {
       /* 离线/临时失败：保留上次快照 */
     }
@@ -266,6 +274,7 @@ export const useAppStore = defineStore('app', () => {
     userInfo.value = null
     isLoggedIn.value = false
     serverReadingStats.value = null
+    serverReadingCalendar.value = null
     clearAuthHint()
     stopAuthLifecycle()
     // 会话 Cookie 已失效：取消 userdata 待写队列，否则残留的退避重试会
@@ -297,6 +306,7 @@ export const useAppStore = defineStore('app', () => {
   const waitingServiceWorker = ref<ServiceWorker | null>(null)
 
   const serverReadingStats = ref<ReadingStats | null>(null)
+  const serverReadingCalendar = ref<ReadingCalendar | null>(null)
   const STATS_TICK_MS = 15_000
   let readingSessionStartedAt = 0
   let lastReadingTickAt = 0
@@ -490,6 +500,8 @@ export const useAppStore = defineStore('app', () => {
     serverReadingStats,
     readingStatsSummary,
     refreshReadingStats,
+    serverReadingCalendar,
+    refreshReadingCalendar,
     startReadingSession,
     stopReadingSession,
     pauseReadingSession,

@@ -11,7 +11,13 @@ import { reportReadEvents, type ReadEventPayload } from '../api/readStats'
 
 const STORAGE_KEY = 'reader-read-events-v1'
 const MAX_EVENTS_PER_BATCH = 100
-const MAX_SECONDS_PER_CHAPTER_DAY = 86_400
+/**
+ * 单章单日累计上限（2 小时）：忘关浏览器（页面一直前台挂着、睡眠恢复时钟
+ * 跳变等）时，15s tick 会持续给当前章累加，没有上限就会把一天 24h 全记进去。
+ * 真实阅读里单章单日几乎不可能超过 2 小时（长章节/TTS 连播会自然切章），
+ * 到顶后本章不再累计，与服务端截断同口径。
+ */
+const MAX_SECONDS_PER_CHAPTER_DAY = 7_200
 
 interface BufferedEvent extends ReadEventPayload {
   /** 上次成功上报的累计秒数；只在时钟/本地存储里用，不上线缆 */
@@ -94,7 +100,7 @@ export function trackChapterRead(bookId: string, chapterIndex: number) {
   persist()
 }
 
-/** 累加该章当日秒数（封顶 24 小时）。 */
+/** 累加该章当日秒数（封顶 2 小时，防忘关浏览器无限累加）。 */
 export function accumulateReadSeconds(
   bookId: string,
   chapterIndex: number,

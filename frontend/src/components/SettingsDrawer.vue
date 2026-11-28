@@ -59,6 +59,12 @@
                 <small>连续阅读</small>
               </div>
             </div>
+            <ReadCalendarHeatmap
+              v-if="appStore.serverReadingCalendar"
+              :start-day="appStore.serverReadingCalendar.startDay"
+              :end-day="appStore.serverReadingCalendar.endDay"
+              :days="appStore.serverReadingCalendar.days"
+            />
           </section>
 
           <section class="drawer-section">
@@ -272,6 +278,7 @@ import { useAppStore } from '../stores/app'
 import { useBookshelfStore } from '../stores/bookshelf'
 import { changePassword, logout as apiLogout } from '../api/user'
 import { flushUserdataQueue } from '../utils/userdataQueue'
+import ReadCalendarHeatmap from './ReadCalendarHeatmap.vue'
 
 const props = defineProps<{
   modelValue: boolean
@@ -290,7 +297,11 @@ const appStore = useAppStore()
 watch(
   () => props.modelValue,
   (open) => {
-    if (open) void appStore.refreshReadingStats()
+    if (open) {
+      void appStore.refreshReadingStats()
+      // 热力图只在抽屉打开时按需拉取，不挂常驻轮询
+      void appStore.refreshReadingCalendar()
+    }
   }
 )
 const shelfStore = useBookshelfStore()

@@ -103,3 +103,20 @@ describe('readEvents', () => {
     })
   })
 })
+
+describe('readEvents 单章单日上限', () => {
+  it('累计到 7200 秒后本章不再增长（忘关浏览器兜底）', async () => {
+    for (let i = 0; i < 500; i++) {
+      accumulateReadSeconds('book_1', 0, 60)
+    }
+    const entry = pendingReadEvents().find((e) => e.bookId === 'book_1' && e.chapterIndex === 0)
+    expect(entry?.seconds).toBe(7_200)
+
+    // 继续累计仍是上限；其他章不受影响
+    accumulateReadSeconds('book_1', 0, 600)
+    accumulateReadSeconds('book_1', 1, 30)
+    const entries = pendingReadEvents()
+    expect(entries.find((e) => e.chapterIndex === 0)?.seconds).toBe(7_200)
+    expect(entries.find((e) => e.chapterIndex === 1)?.seconds).toBe(30)
+  })
+})

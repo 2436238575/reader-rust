@@ -4,6 +4,7 @@ import type { components } from './generated'
 
 export type ReadEventsBatchResult = components['schemas']['ReadEventsBatchResult']
 export type ReadingStats = components['schemas']['ReadingStats']
+export type ReadingCalendar = components['schemas']['ReadingCalendar']
 
 export interface ReadEventPayload {
   bookId: string
@@ -32,5 +33,15 @@ export function reportReadEvents(
 export function getReadingStats() {
   return http
     .get<ReadingStats>('/me/stats', { baseURL: API_V1_BASE })
+    .then((r) => r.data)
+}
+
+/** 日历热力图：近 days 天按日聚合（缺省 182 ≈ 26 周），按需拉取。 */
+export function getReadingCalendar(days = 182) {
+  return http
+    .get<ReadingCalendar>('/me/stats/calendar', {
+      baseURL: API_V1_BASE,
+      params: days === 182 ? undefined : { days },
+    })
     .then((r) => r.data)
 }

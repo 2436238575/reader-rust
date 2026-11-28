@@ -1328,6 +1328,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/me/stats/calendar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 日历热力图：近 N 天按日聚合的阅读秒数（按需拉取，独立于 stats 轮询）。 */
+        get: operations["getReadingStatsCalendar"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/me/userdata:batch": {
         parameters: {
             query?: never;
@@ -2362,6 +2379,13 @@ export interface components {
             totalChapters: number;
             truncated: boolean;
         };
+        /** @description 日历热力图的单日条目（只列有阅读秒数的日子）。 */
+        CalendarDay: {
+            /** @description 服务器本地日历日 `YYYY-MM-DD` */
+            day: string;
+            /** Format: int64 */
+            seconds: number;
+        };
         ChangePasswordRequest: {
             currentPassword?: string | null;
             newPassword?: string | null;
@@ -3060,6 +3084,12 @@ export interface components {
              * @description 服务端当前自然日（epoch day）；客户端据此校准「当日累计秒数」的清零时机
              */
             dayKey: number;
+        };
+        /** @description 日历热力图数据：`startDay..=endDay`（含两端）区间内的按日聚合。 */
+        ReadingCalendar: {
+            days: components["schemas"]["CalendarDay"][];
+            endDay: string;
+            startDay: string;
         };
         ReadingStats: {
             /** Format: int64 */
@@ -8357,6 +8387,47 @@ export interface operations {
             };
             /** @description 未登录或令牌失效 */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getReadingStatsCalendar: {
+        parameters: {
+            query?: {
+                /** @description 回看天数（含今天），缺省 182（约 26 周），范围 7..=400 */
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 区间端点与按日聚合（只列有秒数的日子） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadingCalendar"];
+                };
+            };
+            /** @description 未登录或令牌失效 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description days 越界 */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

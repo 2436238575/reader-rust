@@ -246,4 +246,28 @@ impl ReadStatsRepo {
         .await?;
         Ok(rows.into_iter().map(|row| row.get("day_key")).collect())
     }
+
+    /// 区间内按自然日聚合的阅读秒数（排除回填行，升序；日历热力图用）。
+    /// 与 `today_seconds` 同口径：回填行不计秒数。
+    pub async fn seconds_by_day_range(
+        &self,
+        user_ns: &str,
+        start_day: i64,
+        end_day: i64,
+    ) -> Result<Vec<(i64, i64)>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT day_key, SUM(seconds) AS total FROM read_chapter_days \
+             WHERE user_ns=?1 AND backfilled=0 AND day_key BETWEEN ?2 AND ?3 \
+             GROUP BY day_key ORDER BY day_key",
+        )
+        .bind(user_ns)
+        .bind(start_day)
+        .bind(end_day)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.get("day_key"), row.get("total")))
+            .collect())
+    }
 }

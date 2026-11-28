@@ -3713,6 +3713,43 @@ paths:
       security:
       - cookieAuth: []
       - bearerAuth: []
+  /v1/me/stats/calendar:
+    get:
+      tags:
+      - me
+      summary: 日历热力图：近 N 天按日聚合的阅读秒数（按需拉取，独立于 stats 轮询）。
+      operationId: getReadingStatsCalendar
+      parameters:
+      - name: days
+        in: query
+        description: 回看天数（含今天），缺省 182（约 26 周），范围 7..=400
+        required: false
+        schema:
+          type: integer
+          format: int32
+          minimum: 0
+      responses:
+        '200':
+          description: 区间端点与按日聚合（只列有秒数的日子）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadingCalendar'
+        '401':
+          description: 未登录或令牌失效
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: days 越界
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      security:
+      - cookieAuth: []
+      - bearerAuth: []
   /v1/me/userdata:batch:
     get:
       tags:
@@ -6091,6 +6128,19 @@ components:
           minimum: 0
         truncated:
           type: boolean
+    CalendarDay:
+      type: object
+      description: 日历热力图的单日条目（只列有阅读秒数的日子）。
+      required:
+      - day
+      - seconds
+      properties:
+        day:
+          type: string
+          description: 服务器本地日历日 `YYYY-MM-DD`
+        seconds:
+          type: integer
+          format: int64
     ChangePasswordRequest:
       type: object
       properties:
@@ -7439,6 +7489,22 @@ components:
           type: integer
           format: int64
           description: 服务端当前自然日（epoch day）；客户端据此校准「当日累计秒数」的清零时机
+    ReadingCalendar:
+      type: object
+      description: 日历热力图数据：`startDay..=endDay`（含两端）区间内的按日聚合。
+      required:
+      - startDay
+      - endDay
+      - days
+      properties:
+        days:
+          type: array
+          items:
+            $ref: '#/components/schemas/CalendarDay'
+        endDay:
+          type: string
+        startDay:
+          type: string
     ReadingStats:
       type: object
       required:

@@ -48,6 +48,24 @@ pub struct ReadingStats {
     pub streak_days: i64,
 }
 
+/// 日历热力图的单日条目（只列有阅读秒数的日子）。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarDay {
+    /// 服务器本地日历日 `YYYY-MM-DD`
+    pub day: String,
+    pub seconds: i64,
+}
+
+/// 日历热力图数据：`startDay..=endDay`（含两端）区间内的按日聚合。
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadingCalendar {
+    pub start_day: String,
+    pub end_day: String,
+    pub days: Vec<CalendarDay>,
+}
+
 pub struct ReadStatsService {
     repo: ReadStatsRepo,
     docs: JsonDocumentService,
@@ -158,6 +176,27 @@ impl ReadStatsService {
             read_chapters,
             finished_books,
             streak_days,
+        })
+    }
+
+    /// 日历热力图：区间按日聚合阅读秒数。
+    ///
+    /// 日期是服务器本地日历日，与「今日阅读/连续阅读」同一时区口径；
+    /// `days` 只列 `seconds>0` 的日子，前端按 `startDay..=endDay` 补零。
+    pub async fn calendar(&self, user_ns: &str, days: u32) -> Result<ReadingCalendar, AppError> {
+        let end = self.current_day_key();
+        let start = end - (days as i64 - 1);
+        let rows = self.repo.seconds_by_day_range(user_ns, start, end).await?;
+        Ok(ReadingCalendar {
+            start_day: format_day(start),
+            end_day: format_day(end),
+            days: rows
+                .into_iter()
+                .map(|(day_key, seconds)| CalendarDay {
+                    day: format_day(day_key),
+                    seconds,
+                })
+                .collect(),
         })
     }
 
@@ -285,9 +324,19 @@ fn legacy_total_seconds(value: Option<&Value>) -> i64 {
         .max(0)
 }
 
+/// epoch day → 本地日历日 `YYYY-MM-DD`。
+///
+/// `day_key` 按本地 04:00 起算，但它恰好等于「该本地日期」的 days-since-epoch
+/// （`(t + offset - 4h) / 86400` 的商），所以按 UTC 0 点展开就是本地日期。
+fn format_day(day_key: i64) -> String {
+    chrono::DateTime::from_timestamp(day_key * 86_400, 0)
+        .map(|dt| dt.naive_utc().format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ReadStatsService;
+    use super::{format_day, ReadStatsService};
 
     #[test]
     fn day_key_rolls_over_at_local_four_am() {
@@ -300,5 +349,18 @@ mod tests {
         assert_eq!(ReadStatsService::day_key_for(20 * 3600, offset), 1);
         // 负 epoch 也保持 div_euclid 的向负无穷取整
         assert_eq!(ReadStatsService::day_key_for(-1, 0), -1);
+    }
+
+    #[test]
+    fn format_day_maps_epoch_day_to_calendar_date() {
+        // epoch day 0 = 1970-01-01
+        assert_eq!(format_day(0), "1970-01-01");
+        // 2024-01-01 = 19723（闰年 2024 有 366 天）
+        assert_eq!(format_day(19781), "2024-02-28");
+        assert_eq!(format_day(19782), "2024-02-29");
+        assert_eq!(format_day(19783), "2024-03-01");
+        // 2026-01-01 = 19723 + 366 + 365 = 20454
+        assert_eq!(format_day(20785), "2026-11-28");
+        assert_eq!(format_day(20786), "2026-11-29");
     }
 }

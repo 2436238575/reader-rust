@@ -132,14 +132,14 @@ async fn read_events_upsert_max_and_stats_are_derived() {
     let stats = server.stats().await;
     assert_eq!(stats["totalSeconds"], json!(30), "{stats}");
 
-    // 超上限截断到 86400
+    // 超上限截断到单章单日 2 小时（7200 秒）
     let response = server
         .post_events(json!([{ "bookId": book_id, "chapterIndex": 0, "seconds": 999999 }]))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     let stats = server.stats().await;
-    assert_eq!(stats["totalSeconds"], json!(86_420), "{stats}");
-    assert_eq!(stats["todaySeconds"], json!(86_420), "{stats}");
+    assert_eq!(stats["totalSeconds"], json!(7_220), "{stats}");
+    assert_eq!(stats["todaySeconds"], json!(7_220), "{stats}");
 
     // 同一事务已推进书架 dur_chapter_time → lastReadAt 非空
     let shelf: Value = server
@@ -278,4 +278,93 @@ async fn read_events_batch_validation_and_atomic_book_lookup() {
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["accepted"], json!(0));
     assert!(body["dayKey"].is_i64(), "{body}");
+}
+
+#[tokio::test]
+async fn calendar_buckets_reading_seconds_by_local_day() {
+    let server = TestServer::start().await;
+    let book_id = server
+        .upload_txt("第一章 开始\n正文。\n第二章 继续\n正文。")
+        .await;
+
+    // 今天两章共 150 秒；再带旧 dayKey 给昨天写 60 秒（走上报链路，不碰 DB）
+    let response = server
+        .post_events(json!([
+            { "bookId": book_id, "chapterIndex": 0, "seconds": 100 },
+            { "bookId": book_id, "chapterIndex": 1, "seconds": 50 },
+        ]))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let today_key = response.json::<Value>().await.unwrap()["dayKey"]
+        .as_i64()
+        .unwrap();
+    let response = server
+        .client
+        .post(format!("{}/v1/me/read-events:batch", server.base_url))
+        .bearer_auth(&server.token)
+        .json(&json!({
+            "events": [{ "bookId": book_id, "chapterIndex": 0, "seconds": 60 }],
+            "dayKey": today_key - 1,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // epoch day → 服务器本地日历日（与 service 层同一展开）
+    let day_to_date = |key: i64| {
+        chrono::DateTime::from_timestamp(key * 86_400, 0)
+            .unwrap()
+            .naive_utc()
+            .format("%Y-%m-%d")
+            .to_string()
+    };
+
+    let calendar = server
+        .client
+        .get(format!("{}/v1/me/stats/calendar", server.base_url))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(calendar.status(), StatusCode::OK);
+    let calendar: Value = calendar.json().await.unwrap();
+    // 缺省回看 182 天（约 26 周）
+    assert_eq!(calendar["endDay"], json!(day_to_date(today_key)));
+    assert_eq!(
+        calendar["startDay"],
+        json!(day_to_date(today_key - 181)),
+        "{calendar}"
+    );
+    let days = calendar["days"].as_array().unwrap();
+    assert_eq!(days.len(), 2, "只有昨天和今天有数据: {calendar}");
+    assert_eq!(days[0]["day"], json!(day_to_date(today_key - 1)));
+    assert_eq!(days[0]["seconds"], json!(60));
+    assert_eq!(days[1]["day"], json!(day_to_date(today_key)));
+    // MAX 语义：两章各取当章当日最大值后求和
+    assert_eq!(days[1]["seconds"], json!(150));
+
+    // 显式 7 天：区间端点收窄
+    let calendar = server
+        .client
+        .get(format!("{}/v1/me/stats/calendar?days=7", server.base_url))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(calendar.status(), StatusCode::OK);
+    let calendar: Value = calendar.json().await.unwrap();
+    assert_eq!(calendar["startDay"], json!(day_to_date(today_key - 6)));
+
+    // days 越界 → 422
+    let response = server
+        .client
+        .get(format!("{}/v1/me/stats/calendar?days=0", server.base_url))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["errors"][0]["pointer"], json!("/days"));
 }

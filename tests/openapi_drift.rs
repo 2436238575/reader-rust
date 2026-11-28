@@ -46,6 +46,7 @@ const REQUIRED_PATHS: &[&str] = &[
     // me / shelf
     "/v1/me",
     "/v1/me/stats",
+    "/v1/me/stats/calendar",
     "/v1/me/read-events:batch",
     "/v1/me/ai/model-status",
     "/v1/me/shelf",
