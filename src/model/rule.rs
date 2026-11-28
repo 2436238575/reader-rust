@@ -306,6 +306,56 @@ pub struct ParaReviewRule {
     pub reply_image_rule: Option<String>,
 }
 
+/// 书内全文搜索规则（本项目扩展，阅读3.0 无此字段）。
+///
+/// 阅读3.0 的「全文搜索」只在本地已缓存正文里找词；声明了这组规则的书源
+/// 改由书源提供的检索接口在**全书正文**里搜（不需要先缓存全本），后端负责
+/// 把命中映射回目录章节。接口失败时退避重试 5 次，仍失败才回退本地缓存检索。
+///
+/// URL 模板对**书籍上下文**求值（一份含 `bookUrl` 的 JSON），模板里可用：
+/// - `{{key}}` 搜索词、`{{page}}` 页码（本接口固定 1）、`{{count}}` 期望片段数
+/// - `{{nextOffset}}` 分页游标（首页 0，后续取 `nextOffsetRule` 的结果）
+/// - `{{bookUrl}}` 书籍地址、`{{bookId}}` 从书籍地址提取的上游书籍 id
+/// - `{{bookSourceUrl}}` 书源地址
+///
+/// 也兼容 `{key}` / `{page}` 旧占位符与 `,{"method":"POST","body":...}` 等
+/// URL 选项（与 `searchUrl` 同一套 URL 规则）。
+#[derive(utoipa::ToSchema, Debug, Clone, Serialize, Deserialize, Default, ts_rs::TS)]
+#[serde(default, rename_all = "camelCase")]
+#[ts(
+    export,
+    export_to = "../frontend/src/types/generated/",
+    rename_all = "camelCase"
+)]
+pub struct SearchContentRule {
+    /// 全文搜索接口 URL 模板。
+    #[ts(optional)]
+    pub search_url: Option<String>,
+    /// 命中列表规则：列表项通常是「一章的命中聚合」，字段规则从该项里取。
+    #[ts(optional)]
+    pub list_rule: Option<String>,
+    /// 章节标题。
+    #[ts(optional)]
+    pub chapter_name_rule: Option<String>,
+    /// 章节地址：用于把命中映射回目录章节（与目录里的章节地址比对）。
+    /// 相对地址按**书源地址**解析。
+    #[ts(optional)]
+    pub chapter_url_rule: Option<String>,
+    /// 命中片段：数组规则取多条；单条文本规则按换行切分。
+    #[ts(optional)]
+    pub snippet_rule: Option<String>,
+    /// 命中总数（片段数），用于向客户端报告覆盖度。
+    #[ts(optional)]
+    pub total_rule: Option<String>,
+    /// 是否还有更多命中（布尔或数字）。
+    #[ts(optional)]
+    pub has_more_rule: Option<String>,
+    /// 下一批游标：结果里取出后回传给 `searchUrl` 的 `{{nextOffset}}`。
+    /// 没配这个字段就只能取第一页。
+    #[ts(optional)]
+    pub next_offset_rule: Option<String>,
+}
+
 /// 章节配图规则（本项目扩展，阅读3.0 无此字段）。
 ///
 /// 多数书源的配图就写在正文 HTML 里（`<img>`），渲染端直接显示，不需要规则；

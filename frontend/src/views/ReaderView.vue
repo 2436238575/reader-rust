@@ -363,6 +363,9 @@
       :status="bookSearchStatus"
       :scope="searchScope"
       :loading="bookSearchLoading"
+      :has-more="bookSearchHasMore"
+      :loading-more="bookSearchLoadingMore"
+      :warning="bookSearchWarning"
       @close="closeSearch"
       @search="runSearch"
       @next="nextSearchResult"
@@ -370,6 +373,7 @@
       @update:query="searchQuery = $event"
       @update:scope="setSearchScope"
       @jump="jumpToSearchResult"
+      @load-more="loadMoreBookSearch"
     />
 
     <Transition name="fade">
@@ -729,10 +733,14 @@ const {
   bookSearchStatus,
   searchScope,
   bookSearchLoading,
+  bookSearchWarning,
+  bookSearchHasMore,
+  bookSearchLoadingMore,
   toggleSearch,
   openSearch,
   closeSearch,
   runSearch,
+  loadMoreBookSearch,
   setSearchScope,
   nextSearchResult,
   prevSearchResult,

@@ -279,9 +279,40 @@ impl BookService {
         url_rule: &str,
         base_url: &str,
     ) -> Result<FetchResponse, AppError> {
-        let mut spec = self
+        let spec = self
             .analyze_url_blocking(user_ns, url_rule, "", 1, base_url, source)
             .await?;
+        self.fetch_analyzed_spec(user_ns, source, spec).await
+    }
+
+    /// 带 `{key}` / `{page}` 占位符的抓取入口：全文搜索的 URL 模板先按
+    /// 书籍上下文插值，再交给同一套 URL 分析器处理占位符、URL 选项与编码。
+    ///
+    /// 关闭抓取层内置重试：调用方（全文搜索）自己做 5 次退避重试，两层
+    /// 叠加会把一次失败放大成十几次请求。
+    pub(super) async fn fetch_source_url_with_key(
+        &self,
+        user_ns: &str,
+        source: &BookSource,
+        url_rule: &str,
+        base_url: &str,
+        key: &str,
+        page: i32,
+    ) -> Result<FetchResponse, AppError> {
+        let mut spec = self
+            .analyze_url_blocking(user_ns, url_rule, key, page, base_url, source)
+            .await?;
+        spec.retry = 0;
+        self.fetch_analyzed_spec(user_ns, source, spec).await
+    }
+
+    /// 已分析好的请求规格 → 注入 Cookie → 限速抓取 → loginCheckJs。
+    async fn fetch_analyzed_spec(
+        &self,
+        user_ns: &str,
+        source: &BookSource,
+        mut spec: RequestSpec,
+    ) -> Result<FetchResponse, AppError> {
         self.apply_source_cookie(user_ns, source, &mut spec.headers)
             .await;
         let res = self.fetch_with_rate(user_ns, source, spec).await?;

@@ -109,6 +109,57 @@ GET /reader3/searchCachedContent
 
 `truncated: true` 表示没有扫完全书：命中达到上限、或超出检索资源预算（5000 章 / 50MB / 10 秒，章节按剩余预算限量读入），后面可能还有结果。
 
+## 全书内容搜索（书源全文检索优先）
+
+> **v1**：`GET /v1/books/{bookId}/content-search?q=&limit=&cursor=`（problem+json；`q` 1..=100 字符、`limit` 1..=200 缺省 50、`cursor` 取上一页的 `nextCursor`）。旧 `/reader3` 没有对应路径。
+
+阅读器「全书」搜索走这个接口：书源声明了 `ruleSearchContent` 时**优先请求书源的
+全文检索接口**（覆盖全书，不要求已缓存）；书源失败（网络、非 2xx、响应顶层
+`isSuccess: false`）按 100ms 起的指数退避重试 **5 次**，仍失败才回退到上面的
+缓存检索，并在响应里明确提示。
+
+**分页加载，不截断**：响应带 `hasMore` / `nextCursor`，客户端把 `nextCursor`
+回传到 `cursor` 继续取下一页并追加到列表（与评论「加载更多」同一交互）。
+书源模式由书源的 `nextOffset` 翻页，缓存模式按有效版本清单的扫描下标翻页；
+`hasMore=false` 表示到底。回退到缓存时结果集整体替换（`fallback=true`），
+游标重新从缓存第 0 页开始。
+
+响应：
+
+```json
+{
+  "source": "bookSource",
+  "results": [
+    {
+      "chapterIndex": 2,
+      "chapterTitle": "第三章",
+      "snippets": ["…命中词前后约 40 字符的上下文…"],
+      "edited": false
+    }
+  ],
+  "totalMatches": 7006,
+  "hasMore": true,
+  "nextCursor": "50",
+  "fallback": false,
+  "cachedChapters": 0,
+  "totalChapters": 120
+}
+```
+
+| 字段             | 说明                                                                                         |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| `source`         | `bookSource`：结果来自书源检索；`cache`：来自本地缓存检索（书源不支持或已回退）             |
+| `totalMatches`   | 书源报告的命中总数（通常是片段数）；缓存来源时省略                                            |
+| `hasMore`        | 还有下一页：把 `nextCursor` 回传到 `cursor` 继续加载                                          |
+| `nextCursor`     | 下一页游标（不透明字符串）；`hasMore=false` 时省略                                            |
+| `fallback`       | 书源检索失败、回退到了缓存检索（此时 `source=cache`，前端应替换结果集）                       |
+| `notice`         | 回退原因的用户可读提示；未回退时省略                                                          |
+| `cachedChapters` / `totalChapters` | 仅缓存来源有意义：本页参与检索的已缓存章节数 / 目录章节总数                 |
+
+书源命中按章节地址（其次章节标题）映射回目录 `chapterIndex`，映射不到的命中
+会被丢弃；书源返回空列表是成功（全书确实没有该词），不触发回退。`limit` 是
+每页期望的命中章节数；书源按片段数返回，实际返回的章节数可能略多，本页不截断。
+
 ## 发现页
 
 ```text

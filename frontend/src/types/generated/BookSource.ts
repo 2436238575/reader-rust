@@ -4,6 +4,7 @@ import type { ContentImageRule } from "./ContentImageRule";
 import type { ContentRule } from "./ContentRule";
 import type { ParaReviewRule } from "./ParaReviewRule";
 import type { ReviewRule } from "./ReviewRule";
+import type { SearchContentRule } from "./SearchContentRule";
 import type { SearchRule } from "./SearchRule";
 import type { TocRule } from "./TocRule";
 
@@ -12,7 +13,11 @@ export type BookSource = { bookSourceName: string, bookSourceGroup?: string, boo
  * 后端分配的稳定自增 id，书源的身份键；URL 只是数据字段与导入去重键。
  * 不落 json blob（由表列携带），装载/响应时注入。
  */
-bookSourceId?: number, bookSourceType?: number, bookUrlPattern?: string, customOrder?: number, enabled?: boolean, enabledExplore?: boolean, enabledCookieJar?: boolean, jsLib?: string, concurrentRate?: string, header?: string, loginUrl?: string, loginUi?: string, loginCheckJs?: string, coverDecodeJs?: string, lastUpdateTime?: number, weight?: number, exploreUrl?: string, exploreScreen?: string, ruleExplore?: SearchRule, searchUrl?: string, ruleSearch?: SearchRule, ruleBookInfo?: BookInfoRule, ruleToc?: TocRule, ruleContent?: ContentRule, ruleReview?: ReviewRule, 
+bookSourceId?: number, bookSourceType?: number, bookUrlPattern?: string, customOrder?: number, enabled?: boolean, enabledExplore?: boolean, enabledCookieJar?: boolean, jsLib?: string, concurrentRate?: string, header?: string, loginUrl?: string, loginUi?: string, loginCheckJs?: string, coverDecodeJs?: string, lastUpdateTime?: number, weight?: number, exploreUrl?: string, exploreScreen?: string, ruleExplore?: SearchRule, searchUrl?: string, ruleSearch?: SearchRule, ruleBookInfo?: BookInfoRule, ruleToc?: TocRule, ruleContent?: ContentRule, 
+/**
+ * 书内全文搜索规则（本项目扩展，阅读3.0 无此字段）。
+ */
+ruleSearchContent?: SearchContentRule, ruleReview?: ReviewRule, 
 /**
  * 段评规则（本项目扩展，阅读3.0 无此字段）。
  */

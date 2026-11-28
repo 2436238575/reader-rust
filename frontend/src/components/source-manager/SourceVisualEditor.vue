@@ -335,6 +335,23 @@ const sections: SectionDef[] = [
     ],
   },
   {
+    title: '全文搜索',
+    fields: [
+      {
+        key: 'ruleSearchContent.searchUrl',
+        label: '搜索地址',
+        placeholder: '{{key}} 关键词，{{bookUrl}} 书籍地址',
+      },
+      { key: 'ruleSearchContent.listRule', label: '列表规则' },
+      { key: 'ruleSearchContent.chapterNameRule', label: '章节标题' },
+      { key: 'ruleSearchContent.chapterUrlRule', label: '章节地址' },
+      { key: 'ruleSearchContent.snippetRule', label: '命中片段' },
+      { key: 'ruleSearchContent.totalRule', label: '命中总数' },
+      { key: 'ruleSearchContent.hasMoreRule', label: '是否更多' },
+      { key: 'ruleSearchContent.nextOffsetRule', label: '下一批游标' },
+    ],
+  },
+  {
     title: '其他',
     fields: [
       { key: 'enabled', label: '启用搜索', type: 'checkbox' },

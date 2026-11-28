@@ -2,7 +2,8 @@ import { computed, nextTick, onScopeDispose, ref } from 'vue'
 import type { useReaderStore } from '../stores/reader'
 import type { useReaderContentStore } from '../stores/readerContent'
 import type { useReaderConfigStore } from '../stores/readerConfig'
-import { searchCachedContent } from '../api/search'
+import { searchBookContent } from '../api/search'
+import type { ContentSearchOutcome } from '../api/search'
 
 type ReaderStore = ReturnType<typeof useReaderStore>
 type ReaderContentStore = ReturnType<typeof useReaderContentStore>
@@ -21,7 +22,6 @@ export type ReaderSearchScope = 'chapter' | 'book'
 export interface BookSearchCoverage {
   cachedChapters: number
   totalChapters: number
-  truncated: boolean
 }
 
 interface ReaderSearchOptions {
@@ -45,10 +45,25 @@ export function useReaderSearch(
   const bookSearchStatus = ref('')
   const pendingSearchResult = ref<SearchResultItem | null>(null)
   const searchCount = computed(() => searchResults.value.length)
-  /** 搜索范围：当前章（纯客户端正则）/ 全书（后端缓存内检索） */
+  /** 搜索范围：当前章（纯客户端正则）/ 全书（书源检索，失败回退缓存） */
   const searchScope = ref<ReaderSearchScope>('chapter')
   const bookSearchLoading = ref(false)
   const bookSearchCoverage = ref<BookSearchCoverage | null>(null)
+  /** 全书搜索回退缓存（书源检索失败）：状态文案用警示色提示结果可能不完整 */
+  const bookSearchWarning = ref(false)
+  /** 全书搜索结果还有下一页 */
+  const bookSearchHasMore = ref(false)
+  /** 下一页游标（书源 nextOffset / 缓存扫描下标） */
+  const bookSearchNextCursor = ref<string | null>(null)
+  /** 正在加载下一页（与首次搜索的 loading 区分：不要禁用整个面板） */
+  const bookSearchLoadingMore = ref(false)
+  /** 当前结果集对应的检索词：翻页时必须用它，不能用输入框里可能已改过的值 */
+  const bookSearchActiveQuery = ref('')
+  /** 缓存模式跨页累计的已扫描章节数 */
+  const bookSearchScannedChapters = ref(0)
+  const bookSearchTotalChapters = ref(0)
+  /** 书源报告的命中总数（片段数），用于「已加载 N / M」 */
+  const bookSearchTotalMatches = ref(0)
 
   // 输入框的 focus 由 ReaderSearchPanel 自己负责
   function toggleSearch() {
@@ -62,6 +77,19 @@ export function useReaderSearch(
     showSearch.value = true
   }
 
+  /** 清空全书搜索的分页状态（新搜索/切范围/关面板时调用） */
+  function resetBookSearchPaging() {
+    bookSearchHasMore.value = false
+    bookSearchNextCursor.value = null
+    bookSearchLoadingMore.value = false
+    bookSearchActiveQuery.value = ''
+    bookSearchScannedChapters.value = 0
+    bookSearchTotalChapters.value = 0
+    bookSearchTotalMatches.value = 0
+    bookSearchCoverage.value = null
+    bookSearchWarning.value = false
+  }
+
   function closeSearch() {
     showSearch.value = false
     searchQuery.value = ''
@@ -71,7 +99,7 @@ export function useReaderSearch(
     pendingSearchResult.value = null
     searchScope.value = 'chapter'
     bookSearchLoading.value = false
-    bookSearchCoverage.value = null
+    resetBookSearchPaging()
     clearScrollRetryTimer()
   }
 
@@ -108,6 +136,7 @@ export function useReaderSearch(
 
   function runChapterSearch() {
     searchIndex.value = 0
+    bookSearchWarning.value = false
     if (!searchQuery.value) {
       searchResults.value = []
       bookSearchStatus.value = ''
@@ -128,52 +157,130 @@ export function useReaderSearch(
       : '当前章节没有匹配内容'
   }
 
-  /** 全书搜索：后端在已缓存章节正文里检索（不触发任何上游请求）。 */
+  /**
+   * 应用一页全书搜索结果。`append=false` 用于新搜索；回退到缓存时即使
+   * `append=true` 也整体替换（缓存结果集与书源结果不是同一批数据）。
+   */
+  function applyBookSearchPage(outcome: ContentSearchOutcome, append: boolean) {
+    // 后端按章聚合 snippets，这里展平成与章内搜索同形态的逐条结果
+    // （跳转定位靠 snippet 前缀匹配，同章多条各自可点）
+    const incoming = outcome.results.flatMap((hit) =>
+      hit.snippets.map((snippet) => ({
+        chapterIndex: hit.chapterIndex,
+        chapterTitle: hit.chapterTitle,
+        snippet,
+        edited: hit.edited,
+      }))
+    )
+    const replace = !append || outcome.fallback
+    searchResults.value = replace
+      ? incoming
+      : [...searchResults.value, ...incoming]
+
+    const fromBookSource = outcome.source === 'bookSource'
+    if (fromBookSource) {
+      bookSearchTotalMatches.value = outcome.totalMatches ?? 0
+      bookSearchCoverage.value = null
+      bookSearchScannedChapters.value = 0
+      bookSearchTotalChapters.value = 0
+    } else {
+      if (replace) bookSearchScannedChapters.value = 0
+      bookSearchScannedChapters.value += outcome.cachedChapters
+      bookSearchTotalChapters.value = outcome.totalChapters
+      bookSearchCoverage.value = {
+        cachedChapters: bookSearchScannedChapters.value,
+        totalChapters: bookSearchTotalChapters.value,
+      }
+    }
+    bookSearchHasMore.value = outcome.hasMore && !!outcome.nextCursor
+    bookSearchNextCursor.value = bookSearchHasMore.value ? (outcome.nextCursor ?? null) : null
+    bookSearchWarning.value = outcome.fallback
+
+    const base = searchResults.value.length
+      ? `已加载 ${searchResults.value.length} 条结果`
+      : '没有匹配内容'
+    let detail: string
+    if (fromBookSource) {
+      const totalMatches = bookSearchTotalMatches.value
+      const parts: string[] = []
+      if (totalMatches > 0) parts.push(`书源共 ${totalMatches} 处匹配`)
+      parts.push(bookSearchHasMore.value ? '可继续加载' : '已全部加载')
+      detail = `（${parts.join('，')}）`
+    } else if (bookSearchTotalChapters.value) {
+      detail = `（已检索 ${bookSearchScannedChapters.value}/${bookSearchTotalChapters.value} 个已缓存章节${
+        bookSearchHasMore.value ? '，可继续加载' : ''
+      }）`
+    } else {
+      detail = '（本书还没有已缓存的章节可供检索）'
+    }
+    const prefix = outcome.fallback
+      ? `${outcome.notice || '书源全文搜索失败，已回退到本地缓存检索，结果可能不完整'}；`
+      : ''
+    bookSearchStatus.value = prefix + base + detail
+  }
+
+  /**
+   * 全书搜索（第一页）：书源声明了全文检索规则时优先请求书源（覆盖全书，
+   * 不要求已缓存）；书源失败时后端退避重试后回退缓存检索，`fallback` /
+   * `notice` 标明回退与原因。后续页走 `loadMoreBookSearch`。
+   */
   async function runBookSearch() {
     searchIndex.value = 0
     const query = searchQuery.value.trim()
     const bookId = store.book?.bookId
     if (!query || !bookId) {
       searchResults.value = []
-      bookSearchCoverage.value = null
       bookSearchStatus.value = ''
+      resetBookSearchPaging()
       return
     }
     bookSearchLoading.value = true
-    bookSearchCoverage.value = null
+    resetBookSearchPaging()
+    bookSearchActiveQuery.value = query
     try {
-      const outcome = await searchCachedContent(bookId, query)
-      // 后端按章聚合 snippets，这里展平成与章内搜索同形态的逐条结果
-      // （跳转定位靠 snippet 前缀匹配，同章多条各自可点）
-      searchResults.value = outcome.results.flatMap((hit) =>
-        hit.snippets.map((snippet) => ({
-          chapterIndex: hit.chapterIndex,
-          chapterTitle: hit.chapterTitle,
-          snippet,
-          edited: hit.edited,
-        }))
-      )
-      bookSearchCoverage.value = {
-        cachedChapters: outcome.cachedChapters,
-        totalChapters: outcome.totalChapters,
-        truncated: outcome.truncated,
-      }
-      const base = searchResults.value.length
-        ? `共 ${searchResults.value.length} 条结果`
-        : '没有匹配内容'
-      const coverageText = outcome.totalChapters
-        ? `（已检索 ${outcome.cachedChapters}/${outcome.totalChapters} 个已缓存章节${outcome.truncated ? '，结果过多已截断' : ''}）`
-        : '（本书还没有已缓存的章节可供检索）'
-      bookSearchStatus.value = base + coverageText
+      const outcome = await searchBookContent(bookId, query)
+      applyBookSearchPage(outcome, false)
       if (searchResults.value.length) {
         const first = searchResults.value[0]
         await jumpToSearchResult(first, 0)
       }
     } catch (error) {
       searchResults.value = []
+      bookSearchWarning.value = true
       bookSearchStatus.value = (error as Error)?.message || '全书搜索失败'
     } finally {
       bookSearchLoading.value = false
+    }
+  }
+
+  /** 加载下一页全书结果：追加（回退时替换）并更新游标。 */
+  async function loadMoreBookSearch() {
+    if (
+      !bookSearchHasMore.value ||
+      bookSearchLoading.value ||
+      bookSearchLoadingMore.value
+    ) {
+      return
+    }
+    const cursor = bookSearchNextCursor.value
+    const query = bookSearchActiveQuery.value
+    const bookId = store.book?.bookId
+    if (!cursor || !query || !bookId) return
+    bookSearchLoadingMore.value = true
+    try {
+      const outcome = await searchBookContent(bookId, query, cursor)
+      applyBookSearchPage(outcome, true)
+      // 回退把结果集整体换了，回到第一条；正常追加不打断当前阅读位置
+      if (outcome.fallback && searchResults.value.length) {
+        await jumpToSearchResult(searchResults.value[0], 0)
+      }
+    } catch (error) {
+      bookSearchWarning.value = true
+      bookSearchStatus.value = `加载更多失败：${
+        (error as Error)?.message || '未知错误'
+      }`
+    } finally {
+      bookSearchLoadingMore.value = false
     }
   }
 
@@ -181,6 +288,7 @@ export function useReaderSearch(
     if (!searchQuery.value.trim()) {
       searchResults.value = []
       bookSearchStatus.value = ''
+      resetBookSearchPaging()
       return
     }
     if (searchScope.value === 'book') {
@@ -196,7 +304,7 @@ export function useReaderSearch(
     searchScope.value = scope
     searchResults.value = []
     searchIndex.value = 0
-    bookSearchCoverage.value = null
+    resetBookSearchPaging()
     bookSearchStatus.value = ''
   }
 
@@ -293,10 +401,14 @@ export function useReaderSearch(
     searchScope,
     bookSearchLoading,
     bookSearchCoverage,
+    bookSearchWarning,
+    bookSearchHasMore,
+    bookSearchLoadingMore,
     toggleSearch,
     openSearch,
     closeSearch,
     runSearch,
+    loadMoreBookSearch,
     setSearchScope,
     nextSearchResult,
     prevSearchResult,

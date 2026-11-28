@@ -580,6 +580,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/books/{bookId}/content-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 全书内容搜索：书源声明了 `ruleSearchContent` 时优先请求书源检索接口
+         *     （不需要先缓存全本），失败按退避重试 5 次后回退到本地缓存检索，并在
+         *     响应里用 `fallback` / `notice` 明确提示结果可能不完整。
+         * @description 分页：把上一页的 `nextCursor` 回传到 `cursor` 继续加载；`hasMore=false`
+         *     表示到底。书源模式由书源 `nextOffset` 翻页，缓存模式按扫描下标翻页。
+         *     与 `cache-search` 的区别：`cache-search` 只看已缓存章节、绝不触发上游。
+         */
+        get: operations["searchBookContent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/books/{bookId}/content:reset": {
         parameters: {
             query?: never;
@@ -2188,6 +2212,8 @@ export interface components {
             /** @default null */
             ruleSearch: components["schemas"]["SearchRule"] | null;
             /** @default null */
+            ruleSearchContent: components["schemas"]["SearchContentRule"] | null;
+            /** @default null */
             ruleToc: components["schemas"]["TocRule"] | null;
             /** @default null */
             searchUrl: string | null;
@@ -2659,6 +2685,43 @@ export interface components {
             title: string | null;
             /** @default null */
             webJs: string | null;
+        };
+        ContentSearchHitItem: {
+            /** Format: int32 */
+            chapterIndex: number;
+            chapterTitle: string;
+            /** @description 命中的章节当前显示的是编辑版/导入版 */
+            edited: boolean;
+            /** @description 命中处片段，单章最多 3 条 */
+            snippets: string[];
+        };
+        ContentSearchResponse: {
+            /**
+             * Format: int32
+             * @description 仅缓存回退模式：实际参与检索的已缓存章节数
+             */
+            cachedChapters: number;
+            /** @description 书源检索失败、结果来自缓存回退（前端应替换而不是追加结果集） */
+            fallback: boolean;
+            /** @description 还有下一页：把 `nextCursor` 回传给 `cursor` 继续加载 */
+            hasMore: boolean;
+            /** @description 下一页游标（不透明字符串）；`hasMore=false` 时省略 */
+            nextCursor?: string | null;
+            /** @description 回退原因（直接展示给用户的提示文案） */
+            notice?: string | null;
+            results: components["schemas"]["ContentSearchHitItem"][];
+            /** @description 结果来源：`bookSource`（书源全文检索，覆盖全书）或 `cache`（本地缓存检索） */
+            source: string;
+            /**
+             * Format: int32
+             * @description 仅缓存回退模式：目录里的可检索章节总数
+             */
+            totalChapters: number;
+            /**
+             * Format: int64
+             * @description 书源报告的命中总数（通常是片段数）；缓存回退时省略
+             */
+            totalMatches?: number | null;
         };
         DeleteAllSourcesRequest: {
             /** @description 必须逐字为 `DELETE_ALL`：清空全部书源是毁灭性操作，用确认体当门槛 */
@@ -3364,6 +3427,66 @@ export interface components {
             updateTime: string | null;
             /** @default null */
             wordCount: string | null;
+        };
+        /**
+         * @description 书内全文搜索规则（本项目扩展，阅读3.0 无此字段）。
+         *
+         *     阅读3.0 的「全文搜索」只在本地已缓存正文里找词；声明了这组规则的书源
+         *     改由书源提供的检索接口在**全书正文**里搜（不需要先缓存全本），后端负责
+         *     把命中映射回目录章节。接口失败时退避重试 5 次，仍失败才回退本地缓存检索。
+         *
+         *     URL 模板对**书籍上下文**求值（一份含 `bookUrl` 的 JSON），模板里可用：
+         *     - `{{key}}` 搜索词、`{{page}}` 页码（本接口固定 1）、`{{count}}` 期望片段数
+         *     - `{{nextOffset}}` 分页游标（首页 0，后续取 `nextOffsetRule` 的结果）
+         *     - `{{bookUrl}}` 书籍地址、`{{bookId}}` 从书籍地址提取的上游书籍 id
+         *     - `{{bookSourceUrl}}` 书源地址
+         *
+         *     也兼容 `{key}` / `{page}` 旧占位符与 `,{"method":"POST","body":...}` 等
+         *     URL 选项（与 `searchUrl` 同一套 URL 规则）。
+         */
+        SearchContentRule: {
+            /**
+             * @description 章节标题。
+             * @default null
+             */
+            chapterNameRule: string | null;
+            /**
+             * @description 章节地址：用于把命中映射回目录章节（与目录里的章节地址比对）。
+             *     相对地址按**书源地址**解析。
+             * @default null
+             */
+            chapterUrlRule: string | null;
+            /**
+             * @description 是否还有更多命中（布尔或数字）。
+             * @default null
+             */
+            hasMoreRule: string | null;
+            /**
+             * @description 命中列表规则：列表项通常是「一章的命中聚合」，字段规则从该项里取。
+             * @default null
+             */
+            listRule: string | null;
+            /**
+             * @description 下一批游标：结果里取出后回传给 `searchUrl` 的 `{{nextOffset}}`。
+             *     没配这个字段就只能取第一页。
+             * @default null
+             */
+            nextOffsetRule: string | null;
+            /**
+             * @description 全文搜索接口 URL 模板。
+             * @default null
+             */
+            searchUrl: string | null;
+            /**
+             * @description 命中片段：数组规则取多条；单条文本规则按换行切分。
+             * @default null
+             */
+            snippetRule: string | null;
+            /**
+             * @description 命中总数（片段数），用于向客户端报告覆盖度。
+             * @default null
+             */
+            totalRule: string | null;
         };
         SearchCreateRequest: {
             /** @description 去重模式；目前只支持 `name-author` */
@@ -5992,6 +6115,63 @@ export interface operations {
             };
         };
     };
+    searchBookContent: {
+        parameters: {
+            query: {
+                /** @description 检索词，1..=100 字符 */
+                q: string;
+                /** @description 每页期望的命中章节数 1..=200，缺省 50 */
+                limit?: number;
+                /** @description 上一页的 nextCursor；首页省略 */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                /** @description 书籍 id（book_<n>） */
+                bookId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 命中与结果来源；书源失败时为缓存回退并带 fallback/notice */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContentSearchResponse"];
+                };
+            };
+            /** @description 查询参数类型非法 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description 书籍不存在 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description q 为空/超长、limit 越界或 cursor 过长 */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     resetBookToUpstream: {
         parameters: {
             query?: never;
@@ -6325,7 +6505,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "audio/wav": unknown;
+                    "audio/mpeg": unknown;
                 };
             };
             404: {

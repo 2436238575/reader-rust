@@ -1600,6 +1600,73 @@ getContentAwait(source, book, chapter, nextChapterUrl=null, needSave=true):
 
 接口见 [章节 API](/api/chapter) 的 `getChapterImages`。
 
+## 17.8 书内全文搜索规则（`ruleSearchContent`）
+
+阅读3.0 没有「书源全文搜索」概念（它的全文搜索只扫本地已缓存正文），这是
+本项目新增的扩展规则：声明后，阅读器的「全书搜索」改为请求书源提供的检索
+接口，**不需要先缓存全本**。
+
+`ruleSearchContent` 字段：
+
+| 字段              | 必填 | 默认 | 说明                                                                             |
+| ----------------- | ---- | ---- | -------------------------------------------------------------------------------- |
+| `searchUrl`       | 是   | —    | 检索接口 URL 模板，对**书籍上下文**求值（见下）                                  |
+| `listRule`        | 是   | —    | 命中列表规则，列表项通常是「一章的命中聚合」                                     |
+| `snippetRule`     | 是   | —    | 命中片段：JSONPath 数组取多条；其余规则按换行切分，返回多少展示多少              |
+| `chapterNameRule` | 否   | —    | 章节标题                                                                         |
+| `chapterUrlRule`  | 否   | —    | 章节地址：优先按它与目录里的章节地址比对；相对地址按**书源地址**解析             |
+| `totalRule`       | 否   | —    | 书源报告的命中总数（片段数），用于前端展示「已加载 N / M」                       |
+| `hasMoreRule`     | 否   | —    | 是否还有更多命中（布尔或数字，`0/false` 为假）                                   |
+| `nextOffsetRule`  | 否   | —    | 下一批游标；未声明时自动识别 `nextOffset` / `next_offset`（兼容旧导入）            |
+
+`searchUrl` 模板里可用：
+
+| 占位符              | 含义                                                          |
+| ------------------- | ------------------------------------------------------------- |
+| `{{key}}`           | 搜索词                                                        |
+| `{{page}}`          | 页码，固定 1                                                  |
+| `{{count}}`         | 每页期望的片段数（当前按「命中章节上限 × 3」计算，最多 200）  |
+| `{{nextOffset}}`    | 分页游标，首页 0，后续取 `nextOffsetRule` 的结果              |
+| `{{bookUrl}}`       | 书籍地址                                                      |
+| `{{bookId}}`        | 从书籍地址查询参数 `book_id` / `bookId` 提取的上游书籍 id     |
+| `{{bookSourceUrl}}` | 书源地址                                                      |
+
+也兼容 `{key}` / `{page}` 旧占位符与 `,{"method":"POST","body":...}` 等 URL
+选项（与 `searchUrl` 同一套 URL 规则）。
+
+行为约定：
+
+- 命中要映射回目录章节才能跳转：先按 `chapterUrlRule` 与目录章节地址精确
+  匹配，取不到地址时按章节标题精确匹配；都匹配不到的命中丢弃。
+- 书源请求失败（网络、非 2xx、响应顶层 `isSuccess: false`）会按 100ms 起步
+  的指数退避重试 **5 次**；仍失败才回退到本地缓存检索，响应里带
+  `fallback: true` 与 `notice`，前端以警示色提示「结果可能不完整」。
+- 书源返回空列表是**成功**（全书确实没有该词），不会触发回退。
+- **分页不截断**：`nextOffsetRule` 取到的游标会随响应返回，客户端「加载更多」
+  时带回 `{{nextOffset}}`。`hasMoreRule` 为假时即使有游标也停（防止空转）；
+  没配 `hasMoreRule` 时以游标是否存在为准。未声明 `nextOffsetRule` 时自动
+  识别响应里的 `nextOffset` / `next_offset`（兼容旧导入），识别不到就只能
+  取第一页。游标没有前进时也会停止，避免前端反复拿到同一页。
+
+示例（FQWeb 的 `/search/content`）：
+
+```json
+{
+  "ruleSearchContent": {
+    "searchUrl": "search/content?book_id={{bookId}}&query={{key}}&count={{count}}&nextOffset={{nextOffset}}",
+    "listRule": "$.data.data.search_result[*]",
+    "chapterNameRule": "$.chapter_title",
+    "chapterUrlRule": "content?item_id={{$.item_id}}",
+    "snippetRule": "$.search_high_light[*].text",
+    "totalRule": "$.data.data.total",
+    "hasMoreRule": "$.data.data.has_more",
+    "nextOffsetRule": "$.data.data.nextOffset"
+  }
+}
+```
+
+接口见 [搜索 API](/api/search) 的 `content-search`。
+
 ## 18. 老书源导入兼容
 
 当前项目在 `ImportOldData` 中支持旧格式迁移。若目标支持旧书源导入，需实现：

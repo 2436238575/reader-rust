@@ -7,6 +7,10 @@ import type { components } from './generated'
 export type CachedSearchHit = components['schemas']['CachedSearchHitItem']
 export type CachedSearchOutcome = components['schemas']['CachedSearchResponse']
 
+/** 全书内容搜索的单章命中（书源检索或缓存回退共用） */
+export type ContentSearchHit = components['schemas']['ContentSearchHitItem']
+export type ContentSearchOutcome = components['schemas']['ContentSearchResponse']
+
 /**
  * 缓存内全文检索：只扫已缓存章节（可再生数据），不触发任何上游请求；
  * 本地书不在检索范围。
@@ -18,6 +22,31 @@ export function searchCachedContent(bookId: string, query: string, maxResults?: 
       {
         baseURL: API_V1_BASE,
         params: { q: query, limit: maxResults },
+      }
+    )
+    .then((r) => r.data)
+}
+
+/**
+ * 全书内容搜索：书源声明了全文检索规则时优先请求书源（覆盖全书，不要求
+ * 已缓存），失败退避重试后由后端回退到缓存检索，响应里 `fallback` /
+ * `notice` 标明回退与原因。
+ *
+ * 分页：把上一页的 `nextCursor` 传给 `cursor` 继续加载，`hasMore=false`
+ * 表示到底。
+ */
+export function searchBookContent(
+  bookId: string,
+  query: string,
+  cursor?: string | null,
+  maxResults?: number
+) {
+  return http
+    .get<ContentSearchOutcome>(
+      `/books/${encodeURIComponent(bookId)}/content-search`,
+      {
+        baseURL: API_V1_BASE,
+        params: { q: query, limit: maxResults, cursor: cursor || undefined },
       }
     )
     .then((r) => r.data)

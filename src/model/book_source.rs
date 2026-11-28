@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 
 use crate::model::rule::{
     BookInfoRule, ContentImageRule, ContentRule, ExploreRule, ParaReviewRule, ReviewRule,
-    SearchRule, TocRule,
+    SearchContentRule, SearchRule, TocRule,
 };
 
 #[derive(utoipa::ToSchema, Debug, Clone, Serialize, Deserialize, Default, ts_rs::TS)]
@@ -84,6 +84,10 @@ pub struct BookSource {
     #[serde(deserialize_with = "deserialize_rule_option")]
     #[ts(optional)]
     pub rule_content: Option<ContentRule>,
+    /// 书内全文搜索规则（本项目扩展，阅读3.0 无此字段）。
+    #[serde(deserialize_with = "deserialize_rule_option")]
+    #[ts(optional)]
+    pub rule_search_content: Option<SearchContentRule>,
     #[serde(deserialize_with = "deserialize_rule_option")]
     #[ts(optional)]
     pub rule_review: Option<ReviewRule>,

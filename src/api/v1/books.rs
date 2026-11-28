@@ -27,6 +27,8 @@ const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
 /// 缓存内检索词上限（与 /reader3 一致）。
 const MAX_SEARCH_QUERY_CHARS: usize = 100;
+/// 分页游标长度上限：书源的 nextOffset 是短串，超长只可能是误用/攻击。
+const MAX_SEARCH_CURSOR_CHARS: usize = 256;
 const DEFAULT_CACHED_SEARCH_LIMIT: u32 = 50;
 const MAX_CACHED_SEARCH_LIMIT: u32 = 200;
 
@@ -39,6 +41,7 @@ pub fn router() -> Router<AppState> {
             "/v1/books/{bookId}/cache-search",
             get(search_cached_content),
         )
+        .route("/v1/books/{bookId}/content-search", get(content_search))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -116,6 +119,15 @@ fn decode_cursor(raw: &str) -> Result<i32, Problem> {
 pub struct CachedSearchQuery {
     pub q: Option<String>,
     pub limit: Option<u32>,
+}
+
+/// 全书内容搜索查询：`cursor` 是上一页的 `nextCursor`（首页省略）。
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContentSearchQuery {
+    pub q: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -224,6 +236,174 @@ pub async fn search_cached_content(
         truncated: outcome.truncated,
     };
     let body = serde_json::to_vec(&response).expect("cached search response serializes");
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "private, no-cache"),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentSearchHitItem {
+    pub chapter_index: i32,
+    pub chapter_title: String,
+    /// 命中处片段，单章最多 3 条
+    pub snippets: Vec<String>,
+    /// 命中的章节当前显示的是编辑版/导入版
+    pub edited: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentSearchResponse {
+    /// 结果来源：`bookSource`（书源全文检索，覆盖全书）或 `cache`（本地缓存检索）
+    pub source: String,
+    pub results: Vec<ContentSearchHitItem>,
+    /// 书源报告的命中总数（通常是片段数）；缓存回退时省略
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = true)]
+    pub total_matches: Option<i64>,
+    /// 还有下一页：把 `nextCursor` 回传给 `cursor` 继续加载
+    pub has_more: bool,
+    /// 下一页游标（不透明字符串）；`hasMore=false` 时省略
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = true)]
+    pub next_cursor: Option<String>,
+    /// 书源检索失败、结果来自缓存回退（前端应替换而不是追加结果集）
+    pub fallback: bool,
+    /// 回退原因（直接展示给用户的提示文案）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = true)]
+    pub notice: Option<String>,
+    /// 仅缓存回退模式：实际参与检索的已缓存章节数
+    pub cached_chapters: u32,
+    /// 仅缓存回退模式：目录里的可检索章节总数
+    pub total_chapters: u32,
+}
+
+/// 全书内容搜索：书源声明了 `ruleSearchContent` 时优先请求书源检索接口
+/// （不需要先缓存全本），失败按退避重试 5 次后回退到本地缓存检索，并在
+/// 响应里用 `fallback` / `notice` 明确提示结果可能不完整。
+///
+/// 分页：把上一页的 `nextCursor` 回传到 `cursor` 继续加载；`hasMore=false`
+/// 表示到底。书源模式由书源 `nextOffset` 翻页，缓存模式按扫描下标翻页。
+/// 与 `cache-search` 的区别：`cache-search` 只看已缓存章节、绝不触发上游。
+#[utoipa::path(
+    get,
+    path = "/v1/books/{bookId}/content-search",
+    tag = "books",
+    operation_id = "searchBookContent",
+    params(
+        ("bookId" = String, Path, description = "书籍 id（book_<n>）"),
+        ("q" = String, Query, description = "检索词，1..=100 字符", max_length = 100),
+        ("limit" = Option<u32>, Query, description = "每页期望的命中章节数 1..=200，缺省 50", minimum = 1, maximum = 200),
+        ("cursor" = Option<String>, Query, description = "上一页的 nextCursor；首页省略"),
+    ),
+    security(("cookieAuth" = []), ("bearerAuth" = [])),
+    responses(
+        (status = 200, description = "命中与结果来源；书源失败时为缓存回退并带 fallback/notice", body = ContentSearchResponse),
+        (status = 400, description = "查询参数类型非法", body = Problem, content_type = "application/problem+json"),
+        (status = 404, description = "书籍不存在", body = Problem, content_type = "application/problem+json"),
+        (status = 422, description = "q 为空/超长、limit 越界或 cursor 过长", body = Problem, content_type = "application/problem+json"),
+    )
+)]
+pub async fn content_search(
+    State(state): State<AppState>,
+    V1User(user): V1User,
+    Path(book_id): Path<String>,
+    V1Query(query): V1Query<ContentSearchQuery>,
+) -> Result<Response, Problem> {
+    let raw_query = query.q.unwrap_or_default();
+    let term = raw_query.trim();
+    if term.is_empty() {
+        return Err(search_field_error("/q", "REQUIRED", "检索词不能为空"));
+    }
+    if term.chars().count() > MAX_SEARCH_QUERY_CHARS {
+        return Err(search_field_error(
+            "/q",
+            "TOO_LONG",
+            "检索词最长 100 个字符",
+        ));
+    }
+    let cursor = query
+        .cursor
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if cursor
+        .map(|value| value.chars().count() > MAX_SEARCH_CURSOR_CHARS)
+        .unwrap_or(false)
+    {
+        return Err(search_field_error("/cursor", "TOO_LONG", "分页游标过长"));
+    }
+    let limit = query.limit.unwrap_or(DEFAULT_CACHED_SEARCH_LIMIT);
+    if limit == 0 || limit > MAX_CACHED_SEARCH_LIMIT {
+        return Err(search_field_error(
+            "/limit",
+            "RANGE",
+            "limit 必须在 1..=200 之间",
+        ));
+    }
+    let resolved = crate::api::handlers::book::resolve_book(&state, &user.ns, &book_id)
+        .await
+        .map_err(|error| match error {
+            crate::error::error::AppError::NotFound(_) => {
+                Problem::new(ErrorCode::BookNotFound).detail("书籍不存在")
+            }
+            other => Problem::from(other),
+        })?;
+    let title_overrides = match crate::storage::db::repo::parse_book_id(&book_id) {
+        Some(id) => state
+            .chapter_title_override_repo
+            .get_map(id)
+            .await
+            .map_err(Problem::from)?,
+        None => Default::default(),
+    };
+    let outcome = state
+        .book_service
+        .search_content(
+            &user.ns,
+            &book_id,
+            &resolved.book_url,
+            resolved.toc_url.as_deref(),
+            &resolved.source,
+            term,
+            limit as usize,
+            cursor,
+            &title_overrides,
+        )
+        .await
+        .map_err(Problem::from)?;
+    let response = ContentSearchResponse {
+        source: match outcome.source {
+            crate::service::book_service::ContentSearchSource::BookSource => "bookSource",
+            crate::service::book_service::ContentSearchSource::Cache => "cache",
+        }
+        .to_string(),
+        results: outcome
+            .results
+            .into_iter()
+            .map(|hit| ContentSearchHitItem {
+                chapter_index: hit.chapter_index,
+                chapter_title: hit.chapter_title,
+                snippets: hit.snippets,
+                edited: hit.edited,
+            })
+            .collect(),
+        total_matches: outcome.total_matches,
+        has_more: outcome.has_more,
+        next_cursor: outcome.next_cursor,
+        fallback: outcome.fallback,
+        notice: outcome.notice,
+        cached_chapters: outcome.cached_chapters as u32,
+        total_chapters: outcome.total_chapters as u32,
+    };
+    let body = serde_json::to_vec(&response).expect("content search response serializes");
     Ok((
         [
             (header::CONTENT_TYPE, "application/json"),

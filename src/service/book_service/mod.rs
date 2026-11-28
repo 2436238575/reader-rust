@@ -5,7 +5,8 @@
 //! `explore` 对应搜索/发现/详情，`toc` 管目录抓取与缓存，`content` 管正文
 //! 抓取与回源（singleflight），`review` 管章评/段评/章节配图，`shelf` 管
 //! 书架读写，`cache` 管可再生缓存的清理与统计，`cached_search` 管缓存内
-//! 全文检索。本文件保留 `BookService` 结构体定义、构造与访问器、跨簇共用
+//! 全文检索，`fulltext_search` 管书内全文搜索（书源检索 + 退避重试 + 缓存
+//! 回退）。本文件保留 `BookService` 结构体定义、构造与访问器、跨簇共用
 //! 的常量与 `book_id_path_segment`，并对对外引用的类型做统一再导出，
 //! `crate::service::book_service::*` 的外部路径不因拆分而变化。
 
@@ -29,6 +30,7 @@ mod cached_search;
 mod content;
 mod explore;
 mod fetch;
+mod fulltext_search;
 mod registry;
 mod review;
 mod shelf;
@@ -37,9 +39,10 @@ mod toc;
 pub use cache::{
     CacheKind, CacheLayerUsage, CachePurgeResult, CacheStatsSnapshot, ContentCacheStats,
 };
-pub use cached_search::{CachedSearchHit, CachedSearchOutcome};
+pub use cached_search::{CachedSearchHit, CachedSearchOutcome, CachedSearchPageOutcome};
 pub use content::ChapterContentRead;
 pub use explore::BookSourceAvailability;
+pub use fulltext_search::{ContentSearchHit, ContentSearchOutcome, ContentSearchSource};
 pub use review::REVIEW_PAGE_SIZE;
 pub use toc::{ChapterPagination, TocFillGuard};
 

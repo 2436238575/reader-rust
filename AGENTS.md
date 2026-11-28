@@ -144,7 +144,8 @@ src/
     book_service/         书籍服务主壳（目录：mod 结构体/构造/共享夹具 + fetch 抓取限速地基 +
                           registry 登记与 Cookie + explore 搜索/发现/详情 + toc 目录抓取与章节登记表 +
                           content 正文回源 + review 评论/配图 + cache 清理统计 +
-                          shelf 书架读写 + cached_search 缓存内全文检索）
+                          shelf 书架读写 + cached_search 缓存内全文检索 +
+                          fulltext_search 书内全文搜索：书源检索优先、5 次退避重试、缓存回退）
     chapter_content_service.rs 正文池与版本时间线：sha256 去重、zstd 压缩、版本追加、
                           最新指针、每用户版本选择、24h 回源判定、批量分块事务写入
     image_service.rs       图片管道：id 映射 + HEIC→JPEG + 永久缓存 + 回源自愈
@@ -159,7 +160,8 @@ src/
                           文件持久化 manifest、缓存与流式 WAV 读取
   parser/                 规则解析引擎
     rule_engine/          核心（目录：kernel 字段求值内核与模板插值 + search/info/toc/
-                          content/review/image 六个用途子模块，测试随簇同迁）
+                          content/review/image 六个用途子模块 + content_search 书内全文
+                          搜索，测试随簇同迁）
     rule_analyzer.rs      组合规则拆分（正确处理引号与括号嵌套）
     html.rs / jsonpath.rs / js.rs（js.rs 含求值计数/耗时/预算耗尽的诊断埋点）
   crawler/                reqwest 抓取与 URL 处理

@@ -28,7 +28,7 @@
       <div class="reader-search-form">
         <input
           :value="query"
-          :placeholder="scope === 'book' ? '搜索全书已缓存章节...' : '搜索当前章节内容...'"
+          :placeholder="scope === 'book' ? '搜索全书内容...' : '搜索当前章节内容...'"
           ref="inputRef"
           @input="$emit('update:query', ($event.target as HTMLInputElement).value)"
           @keyup.enter="$emit('search')"
@@ -39,15 +39,17 @@
       </div>
       <div class="search-status-row">
         <span v-if="count && scope === 'chapter'">{{ activeIndex + 1 }} / {{ count }}</span>
-        <span v-else class="search-status-text">{{ status }}</span>
+        <span v-else class="search-status-text" :class="{ warning }">{{ status }}</span>
         <div class="search-actions" v-if="scope === 'chapter'">
           <button @click="$emit('prev')" :disabled="!count">↑</button>
           <button @click="$emit('next')" :disabled="!count">↓</button>
         </div>
       </div>
-      <div class="reader-search-results">
+      <div class="reader-search-results" ref="resultsRef">
         <div v-if="!query" class="search-empty">输入关键词开始搜索</div>
-        <div v-else-if="!results.length && !loading" class="search-empty">没有匹配内容</div>
+        <div v-else-if="!results.length && !loading && !loadingMore" class="search-empty">
+          没有匹配内容
+        </div>
         <button
           v-for="(result, idx) in results"
           :key="`${result.chapterIndex}-${idx}-${result.snippet}`"
@@ -60,6 +62,22 @@
             <span v-if="result.edited" class="search-result-edited">已编辑</span>
           </div>
           <div class="search-result-snippet">{{ result.snippet }}</div>
+        </button>
+
+        <!-- 滚动到底自动加载下一页（与评论面板同一套哨兵 + 按钮兜底） -->
+        <div
+          v-if="scope === 'book' && hasMore"
+          ref="sentinelRef"
+          class="search-sentinel"
+          aria-hidden="true"
+        ></div>
+        <button
+          v-if="scope === 'book' && hasMore"
+          class="search-more"
+          :disabled="loading || loadingMore"
+          @click="$emit('load-more')"
+        >
+          {{ loadingMore ? '加载中...' : '加载更多' }}
         </button>
       </div>
     </div>
@@ -79,10 +97,16 @@ const props = defineProps<{
   activeIndex: number
   count: number
   status: string
-  /** 搜索范围：当前章（客户端匹配）/ 全书（后端缓存检索） */
+  /** 搜索范围：当前章（客户端匹配）/ 全书（书源检索，失败回退缓存） */
   scope: ReaderSearchScope
   /** 全书检索进行中 */
   loading: boolean
+  /** 全书搜索结果还有下一页 */
+  hasMore: boolean
+  /** 正在加载下一页 */
+  loadingMore: boolean
+  /** 全书搜索回退缓存：状态文案用警示色提示结果可能不完整 */
+  warning: boolean
 }>()
 
 const emit = defineEmits<{
@@ -93,9 +117,30 @@ const emit = defineEmits<{
   'update:query': [value: string]
   'update:scope': [value: ReaderSearchScope]
   jump: [result: SearchResultItem, idx: number]
+  'load-more': []
 }>()
 
 const inputRef = ref<HTMLInputElement>()
+const resultsRef = ref<HTMLElement>()
+const sentinelRef = ref<HTMLElement>()
+
+/** 滚动到结果列表底部附近自动拉下一页；按钮保留作兜底（IO 不可用/手动点）。 */
+function onSentinelVisible(entries: IntersectionObserverEntry[]) {
+  if (!entries.some((entry) => entry.isIntersecting)) return
+  if (!props.show || props.scope !== 'book' || !props.hasMore) return
+  if (props.loading || props.loadingMore) return
+  emit('load-more')
+}
+
+watch(sentinelRef, (el, _, onCleanup) => {
+  if (!el || typeof IntersectionObserver === 'undefined') return
+  const observer = new IntersectionObserver(onSentinelVisible, {
+    root: resultsRef.value ?? null,
+    rootMargin: '120px',
+  })
+  observer.observe(el)
+  onCleanup(() => observer.disconnect())
+})
 
 watch(
   () => props.show,
@@ -229,6 +274,29 @@ watch(
   font-size: var(--text-sm);
 }
 
+/* 与评论面板同款：哨兵负责滚动自动加载，按钮兜底 */
+.search-sentinel {
+  height: 1px;
+  pointer-events: none;
+}
+
+.search-more {
+  display: block;
+  width: 100%;
+  padding: 9px;
+  color: var(--color-primary);
+  background: transparent;
+  border: 1px solid var(--color-primary-border);
+  border-radius: 10px;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.search-more:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .search-scope-row {
   display: flex;
   gap: 8px;
@@ -257,6 +325,12 @@ watch(
   font-size: var(--text-xs);
   opacity: 0.7;
   line-height: 1.5;
+}
+
+/* 书源检索失败回退缓存：提示结果可能不完整（琥珀色与「已编辑」徽章同族） */
+.search-status-text.warning {
+  color: #b45309;
+  opacity: 1;
 }
 
 .search-actions {

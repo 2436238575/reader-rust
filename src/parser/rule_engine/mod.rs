@@ -2,10 +2,12 @@
 //!
 //! 按用途拆分为子模块：`kernel` 是各簇共用的字段求值内核；`search` /
 //! `info` / `toc` / `content` / `review` / `image` 分别对应搜索发现、
-//! 书籍详情、章节列表、正文与下一页、章评段评、章节配图。
+//! 书籍详情、章节列表、正文与下一页、章评段评、章节配图；`content_search`
+//! 是书内全文搜索（书源提供检索接口时走它）。
 //! 对外只暴露 `RuleEngine`（各子模块以 `impl RuleEngine` 分头实现其方法）。
 
 mod content;
+mod content_search;
 mod image;
 mod info;
 mod kernel;

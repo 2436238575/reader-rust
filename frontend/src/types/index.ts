@@ -172,6 +172,7 @@ export type { ContentRule } from './generated/ContentRule'
 export type { ReviewRule } from './generated/ReviewRule'
 export type { ParaReviewRule } from './generated/ParaReviewRule'
 export type { ContentImageRule } from './generated/ContentImageRule'
+export type { SearchContentRule } from './generated/SearchContentRule'
 export type { BookSource } from './generated/BookSource'
 export type { BookSourceSummary } from './generated/BookSourceSummary'
 
@@ -183,6 +184,7 @@ import type { ContentRule as ContentRuleType } from './generated/ContentRule'
 import type { ReviewRule as ReviewRuleType } from './generated/ReviewRule'
 import type { ParaReviewRule as ParaReviewRuleType } from './generated/ParaReviewRule'
 import type { ContentImageRule as ContentImageRuleType } from './generated/ContentImageRule'
+import type { SearchContentRule as SearchContentRuleType } from './generated/SearchContentRule'
 
 /** 书源可视化编辑器的合法字段路径：顶层键 + 各规则对象的「rule 名.字段名」。
  *  写错字段名会在编译期报错（此前 key 是纯 string，拼错静默落空）。 */
@@ -196,6 +198,7 @@ export type SourceKeyPath =
   | `ruleReview.${keyof ReviewRuleType & string}`
   | `ruleParaReview.${keyof ParaReviewRuleType & string}`
   | `ruleContentImage.${keyof ContentImageRuleType & string}`
+  | `ruleSearchContent.${keyof SearchContentRuleType & string}`
 
 export interface BookSourceTestResult {
   bookSourceId?: number
